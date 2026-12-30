@@ -33,8 +33,9 @@ def walk_timelines(
     *,
     username: str,
     owner_user_id: str,
-    max_pages_per_source: int = 1,
+    max_pages_per_source: int = 5,
     limit: int | None = None,
+    sources: tuple[TimelineSource, ...] = ("photo", "video"),
 ) -> WalkResult:
     """Consume at most ``max_pages_per_source`` pages from each source.
 
@@ -46,18 +47,21 @@ def walk_timelines(
         raise ValueError("page budget must be 1–5 and post limit must be positive")
     if not owner_user_id:
         raise ValueError("a verified owner user ID is required")
+    if not sources or len(set(sources)) != len(sources) or any(
+        source not in {"photo", "video"} for source in sources
+    ):
+        raise ValueError("invalid X timeline sources")
 
     report = ScrapeReport()
     pages: dict[TimelineSource, list[TimelinePage]] = {"photo": [], "video": []}
     stops: dict[str, str] = {}
     halted = False
 
-    for source in ("photo", "video"):
+    for source in sources:
         if halted:
             stops[source] = "not_attempted_after_error"
             continue
         cursor: str | None = None
-        seen: set[str] = set()
         for _ in range(max_pages_per_source):
             try:
                 payload = fetch_page(source, cursor)
@@ -67,7 +71,6 @@ def walk_timelines(
                     owner_user_id=owner_user_id,
                     source=source,
                     requested_cursor=cursor,
-                    seen_post_ids=seen,
                 )
             except Exception as exc:
                 # Never log the exception message: HTTP errors can contain
@@ -79,7 +82,6 @@ def walk_timelines(
             pages[source].append(page)
             report.pages_fetched += 1
             report.excluded += page.excluded
-            seen.update(post.id for post in page.posts)
             if isinstance(payload.get("errors"), list) and payload["errors"]:
                 stops[source] = "api_reported_errors"
                 halted = True
@@ -90,6 +92,9 @@ def walk_timelines(
             cursor = page.bottom_cursor
         else:
             stops[source] = "page_budget"
+    for source in ("photo", "video"):
+        if source not in sources:
+            stops[source] = "not_requested"
 
     merged = merge_timeline_pages(pages["photo"], pages["video"])
     report.posts = len(merged.posts)
@@ -111,6 +116,8 @@ def walk_timelines(
         report.stop_reason = "request_or_schema_error"
     elif merged.unresolved:
         report.stop_reason = "unresolved media"
+    elif len(sources) == 1:
+        report.stop_reason = "one media source not requested; timeline coverage not verified"
     else:
         report.stop_reason = "timeline coverage not verified"
     return WalkResult(

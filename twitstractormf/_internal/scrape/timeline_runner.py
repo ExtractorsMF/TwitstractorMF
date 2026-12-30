@@ -1,9 +1,10 @@
 """Bounded, opt-in browser discovery of X photo and video timeline requests.
 
 This runner owns one explicit navigation to a profile's media tab, presses the
-Photos/Videos filter through the normal UI and observes the responses already
-made by the signed-in web client. It never replays GraphQL itself, scrolls,
-persists browser state or captures request headers/cookies to disk.
+Photos/Videos filter when exposed through the normal UI and observes responses
+already made by the signed-in web client. A verified photo-only observation
+remains partial; it never replays GraphQL itself, scrolls, persists browser
+state or captures request headers/cookies to disk.
 """
 
 from __future__ import annotations
@@ -13,7 +14,11 @@ from http.cookiejar import CookieJar
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit
 
-from twitstractormf._backend import chromium_executable_path, chromium_launch_args
+from twitstractormf._backend import (
+    chromium_executable_path,
+    chromium_launch_args,
+    chromium_user_agent,
+)
 from twitstractormf._internal.parsing.timeline import TimelineSource
 from twitstractormf._internal.scrape.avatar import _browser_cookies
 from twitstractormf._internal.scrape.browser_adapter import (
@@ -41,25 +46,56 @@ def _locator_first(page: Any, role: str, name: str) -> Any | None:
 
 
 def _videos_control(page: Any) -> Any | None:
-    for role in ("menuitem", "tab", "button"):
-        locator = _locator_first(page, role, "Videos")
-        if locator is not None:
-            return locator
-    try:
-        text = page.get_by_text("Videos", exact=True)
-        if text.count() > 0:
-            return text.first
-    except Exception:
-        return None
+    for name in ("Videos", "Vídeos"):
+        for role in ("menuitem", "tab", "button"):
+            locator = _locator_first(page, role, name)
+            if locator is not None:
+                return locator
+        try:
+            text = page.get_by_text(name, exact=True)
+            if text.count() > 0:
+                return text.first
+        except Exception:
+            continue
     return None
 
 
+def _own_photo_visible(page: Any, username: str) -> bool:
+    """Check only own post links that directly wrap an X CDN photo."""
+    try:
+        return bool(page.evaluate(
+            r"""(handle) => Array.from(document.querySelectorAll('a[href]')).some(link => {
+                try {
+                    const post = new URL(link.getAttribute('href'), location.href);
+                    if (
+                        post.protocol !== 'https:' || post.hostname !== 'x.com'
+                        || !new RegExp('^/' + handle + '/status/[0-9]+/photo/[0-9]+/?$', 'i')
+                            .test(post.pathname)
+                    ) return false;
+                    return Array.from(link.querySelectorAll('img[src]')).some(img => {
+                        const media = new URL(img.src);
+                        return media.protocol === 'https:'
+                            && media.hostname === 'pbs.twimg.com'
+                            && media.pathname.startsWith('/media/');
+                    });
+                } catch { return false; }
+            })""",
+            username,
+        ))
+    except Exception:
+        # An inaccessible DOM is not evidence of a photo. The observer's
+        # existing request/schema checks still fail closed when needed.
+        return False
+
+
 def _timeline_requests_from_page(
-    page: Any, username: str
+    page: Any, username: str, *, source: TimelineSource | None = None
 ) -> dict[TimelineSource, TimelineRequest]:
-    """Observe both timeline requests on a page owned by the caller."""
+    """Observe timelines on a page owned by the caller; never invent a source."""
     if re.fullmatch(r"[A-Za-z0-9_]{1,15}", username) is None:
         raise ValueError("invalid X profile handle")
+    if source not in {None, "photo", "video"}:
+        raise ValueError("invalid X timeline source")
     restricted = False
     exceeded = False
     requests = 0
@@ -128,19 +164,30 @@ def _timeline_requests_from_page(
             raise ValueError("X media page could not be verified")
         page.wait_for_timeout(3000)
         check_state()
-        photos = _locator_first(page, "tab", "Photos")
-        if photos is None:
-            photos = _locator_first(page, "button", "Photos")
-        if photos is not None:
+        photos = next(
+            (
+                locator
+                for name in ("Photos", "Fotos")
+                for role in ("tab", "button")
+                if (locator := _locator_first(page, role, name)) is not None
+            ),
+            None,
+        )
+        if photos is not None and source != "video":
             photos.click(timeout=5000)
             page.wait_for_timeout(1000)
             check_state()
+        if source != "video" and observer.photo_timeline_empty and _own_photo_visible(
+            page, username
+        ):
+            raise DiscoveryIncomplete(
+                "X photo timeline is empty while own profile photos are visible"
+            )
         videos = _videos_control(page)
-        if videos is None:
-            raise ValueError("X video timeline could not be opened")
-        videos.click(timeout=5000)
-        page.wait_for_timeout(4000)
-        check_state()
+        if videos is not None and source != "photo":
+            videos.click(timeout=5000)
+            page.wait_for_timeout(4000)
+            check_state()
         parts = urlsplit(page.url)
         query = parse_qsl(parts.query, keep_blank_values=True)
         video_filter = query == [("filter", "video")] or query == [
@@ -154,7 +201,17 @@ def _timeline_requests_from_page(
             or parts.fragment
         ):
             raise ValueError("X media page redirected away from the requested account")
-        return observer.complete()
+        # A verified photo request can still yield partial, explicitly
+        # reported results when X does not expose a video control/response.
+        # No guessed endpoint or additional browser navigation is permitted.
+        observed = observer.complete(
+            allow_photo_only=True, allow_video_only=source == "video"
+        )
+        if source is not None:
+            if source not in observed:
+                raise DiscoveryIncomplete("requested X timeline source was not observed")
+            return {source: observed[source]}
+        return observed
     except (SiteRestriction, DiscoveryIncomplete, ValueError):
         if restricted:
             try:
@@ -182,9 +239,9 @@ def _timeline_requests_from_page(
 
 
 def discover_timeline_requests(
-    username: str, jar: CookieJar
+    username: str, jar: CookieJar, *, source: TimelineSource | None = None
 ) -> dict[TimelineSource, TimelineRequest]:
-    """Visit the media tab once and return in-memory request metadata only."""
+    """Visit the media tab once; return only observed, verified request metadata."""
     if re.fullmatch(r"[A-Za-z0-9_]{1,15}", username) is None:
         raise ValueError("invalid X profile handle")
     cookies = _browser_cookies(jar, purpose="timeline discovery")
@@ -192,7 +249,8 @@ def discover_timeline_requests(
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise ValueError(
-            "timeline discovery requires the optional extra: uv sync --extra avatar"
+            "timeline discovery requires Playwright; install project dependencies "
+            "(for example: uv sync)"
         ) from exc
     try:
         with sync_playwright() as playwright:
@@ -203,14 +261,11 @@ def discover_timeline_requests(
             )
             try:
                 context = browser.new_context(
-                    user_agent=(
-                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    )
+                    user_agent=chromium_user_agent(browser.version)
                 )
                 context.add_cookies(cast(Any, cookies))
                 page = context.new_page()
-                return _timeline_requests_from_page(page, username)
+                return _timeline_requests_from_page(page, username, source=source)
             finally:
                 browser.close()
     except (SiteRestriction, DiscoveryIncomplete, ValueError):

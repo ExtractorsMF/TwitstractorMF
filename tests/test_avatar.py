@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from twitstractormf._internal.scrape.avatar import (
     _avatar_from_page,
     _profile_from_page,
+    _verified_banner_content_type,
     avatar_media,
     banner_media,
 )
@@ -219,6 +220,55 @@ def test_banner_fallback_ignores_unverified_candidate(monkeypatch):
     avatar, banner = _profile_from_page(page, "demo", avatar=False, banner=True)
     assert avatar is None
     assert banner is None
+
+
+def test_banner_probe_stops_on_restriction_without_retry(monkeypatch):
+    client = httpx.Client
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(429)
+
+    monkeypatch.setattr(
+        "twitstractormf._internal.scrape.avatar.httpx.Client",
+        lambda **kwargs: client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(SiteRestriction):
+        _verified_banner_content_type(BANNER, stop_on_restriction=True)
+    assert calls == [1]
+
+
+def test_profile_browser_stops_on_cdn_restriction():
+    class RestrictedMediaPage(FakePage):
+        def goto(self, url, **kwargs):
+            self.callbacks[0](SimpleNamespace(url=BANNER, status=429))
+            return SimpleNamespace(status=200)
+
+    page = RestrictedMediaPage()
+    with pytest.raises(SiteRestriction):
+        _profile_from_page(page, "demo", avatar=False, banner=True)
+    assert page.closed
+
+
+def test_banner_html_fallback_probes_at_most_two_candidates(monkeypatch):
+    page = FakePage(html=" ".join(
+        f"https://pbs.twimg.com/profile_banners/42/{number}/1500x500"
+        for number in range(10)
+    ))
+    page.banner_url = None
+    calls: list[str] = []
+
+    def fake_verify(url: str) -> None:
+        calls.append(url)
+        return None
+
+    monkeypatch.setattr(
+        "twitstractormf._internal.scrape.avatar._verified_banner_content_type",
+        fake_verify,
+    )
+    assert _profile_from_page(page, "demo", avatar=False, banner=True) == (None, None)
+    assert len(calls) == 2
 
 
 def test_banner_from_same_profile_page_has_version_and_observed_mime():
@@ -523,7 +573,7 @@ def test_scraper_avatar_facade_needs_auth_and_uses_verified_media(monkeypatch, t
     observed = avatar_media(AVATAR, "demo")
     monkeypatch.setattr(
         "twitstractormf._internal.scrape.listing.discover_profile",
-        lambda username, jar, *, avatar, banner: (
+        lambda username, jar, *, avatar, banner, **kwargs: (
             observed if avatar else None,
             banner_media(BANNER, username, "image/jpeg") if banner else None,
         ),
@@ -559,7 +609,7 @@ def test_scraper_avatar_facade_needs_auth_and_uses_verified_media(monkeypatch, t
 def test_scraper_missing_banner_is_skipped_without_transfer(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(
         "twitstractormf._internal.scrape.listing.discover_profile",
-        lambda username, jar, *, avatar, banner: (None, None),
+        lambda username, jar, *, avatar, banner, **kwargs: (None, None),
     )
     monkeypatch.setattr(
         Twitscraper, "download", lambda *args, **kwargs: pytest.fail("unexpected transfer")

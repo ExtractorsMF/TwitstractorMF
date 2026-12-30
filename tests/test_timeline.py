@@ -101,6 +101,45 @@ def test_mixed_carousel_never_uses_video_thumbnail_as_video():
     assert page.posts[0].datetime_iso == "2024-01-01T00:00:00+00:00"
 
 
+def test_photo_timeline_falls_back_to_legacy_created_at():
+    tweet = _post("postPhoto", [_photo("p1", "a.jpg")])
+    tweet.pop("details", None)
+    tweet.setdefault("legacy", {})["created_at"] = "Mon Jan 01 00:00:00 +0000 2024"
+    page = parse_timeline_page(
+        _photo_page(tweet), username="demo", owner_user_id=OWNER, source="photo"
+    )
+    assert page.posts[0].datetime_iso == "2024-01-01T00:00:00+00:00"
+
+
+def test_photo_timeline_falls_back_to_legacy_created_at_ms():
+    tweet = _post("postPhotoMs", [_photo("p1", "a.jpg")])
+    tweet.pop("details", None)
+    tweet.setdefault("legacy", {})["created_at_ms"] = "1704067200000"
+    page = parse_timeline_page(
+        _photo_page(tweet), username="demo", owner_user_id=OWNER, source="photo"
+    )
+    assert page.posts[0].datetime_iso == "2024-01-01T00:00:00+00:00"
+
+
+def test_photo_timeline_falls_back_to_snowflake_rest_id():
+    tweet = _post("1985401280160776417", [_photo("p1", "a.jpg")])
+    tweet.pop("details", None)
+    tweet["legacy"] = {}
+    page = parse_timeline_page(
+        _photo_page(tweet), username="demo", owner_user_id=OWNER, source="photo"
+    )
+    assert page.posts[0].datetime_iso == "2025-11-03T17:38:46.819000+00:00"
+
+
+def test_visibility_wrapper_tweet_is_unwrapped():
+    tweet = _post("wrapped", [_photo("p1", "a.jpg")])
+    wrapped = {"__typename": "TweetWithVisibilityResults", "tweet": tweet}
+    raw = _photo_page(wrapped)
+    page = parse_timeline_page(raw, username="demo", owner_user_id=OWNER, source="photo")
+    assert [post.id for post in page.posts] == ["wrapped"]
+    assert page.posts[0].datetime_iso == "2024-01-01T00:00:00+00:00"
+
+
 def test_author_reply_repost_quote_and_duplicate_rules():
     own_quote = _post("quotedA", [_photo("own", "own.jpg")], quote=True)
     raw = _photo_page(

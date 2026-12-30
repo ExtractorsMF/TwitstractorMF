@@ -32,17 +32,22 @@ class BatchCooldownLimiter:
         self,
         cooldown_ms: int = 3000,
         *,
+        rps: float | None = None,
         batch_size: int = 100,
         batch_cooldown_ms: int = 120000,
         enabled: bool = True,
         clock: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
-        if cooldown_ms < 0 or batch_cooldown_ms < 0 or batch_size < 1:
+        if (
+            cooldown_ms < 0 or batch_cooldown_ms < 0 or batch_size < 1
+            or (rps is not None and rps <= 0)
+        ):
             raise ValueError(
-                "cooldowns must be nonnegative and batch size must be positive"
+                "cooldowns must be nonnegative, rps positive, and batch size positive"
             )
         self.cooldown_ms = cooldown_ms
+        self.rps = rps
         self.batch_size = batch_size
         self.batch_cooldown_ms = batch_cooldown_ms
         self.enabled = enabled
@@ -58,7 +63,10 @@ class BatchCooldownLimiter:
         with self._lock:
             now = self._clock()
             if self.enabled and self._last is not None:
-                interval = self.cooldown_ms / 1000
+                interval = max(
+                    self.cooldown_ms / 1000,
+                    1 / self.rps if self.rps is not None else 0,
+                )
                 milestone = (self._completed // self.batch_size) * self.batch_size
                 if (
                     milestone > 0
@@ -86,11 +94,11 @@ class RequestPacer:
         config: RateLimitConfig,
         *,
         clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.config = config
         self._clock = clock
-        self._sleep = sleep
+        self._sleep = sleep if sleep is not None else (lambda seconds: time.sleep(seconds))
         self._lock = RLock()
         self._last: float | None = None
         self._starts = 0
@@ -100,7 +108,7 @@ class RequestPacer:
             now = self._clock()
             if self.config.enabled and self._last is not None:
                 interval = max(self.config.cooldown_ms / 1000, 1 / self.config.rps)
-                if self._starts % 100 == 0:
+                if self._starts and self._starts % 100 == 0:
                     interval = max(interval, self.config.cooldown_after_100_ms / 1000)
                 remaining = self._last + interval - now
                 if remaining > 0:
@@ -108,3 +116,9 @@ class RequestPacer:
                     now = self._clock()
             self._last = now
             self._starts += 1
+
+    def note_external_activity(self) -> None:
+        """Start a quiet interval after a browser phase or completed request."""
+        with self._lock:
+            if self.config.enabled:
+                self._last = self._clock()

@@ -8,12 +8,12 @@ import typer
 
 from twitstractormf import __version__
 from twitstractormf._backend import validate_impersonate_target
+from twitstractormf._internal.command.auth import validate_cookie_source
 from twitstractormf._internal.command.output import err_console
 from twitstractormf._internal.command.run import RunOptions, execute_scrape
 from twitstractormf._internal.command.selection import parse_target, select_content
 from twitstractormf._internal.scrape.discovery import DiscoveryIncomplete
 from twitstractormf._internal.scrape.transport import XRequestError
-from twitstractormf.auth import SUPPORTED_BROWSERS
 from twitstractormf.safety import SiteRestriction
 
 app = typer.Typer(add_completion=False, help="twitstractormf — Twitter/X media extractor")
@@ -37,9 +37,12 @@ def main(
         None, "--cookies-from-browser", help="Use an X session from a supported browser"
     ),
     dest: Path = typer.Option(Path("./dl"), "--dest", "-d", help="Output directory"),
-    limit: int | None = typer.Option(None, "--limit", "-l", help="Maximum posts"),
-    max_pages: int = typer.Option(
-        1, "--max-pages", help="Maximum timeline pages per source (photo/video), 1-5"
+    limit: int | None = typer.Option(None, "--limit", "-l", help="Maximum posts (not files)"),
+    media_limit: int | None = typer.Option(
+        None, "--media-limit", help="Maximum selected media items to process (including skips)"
+    ),
+    max_pages: int | None = typer.Option(
+        None, "--max-pages", help="Maximum timeline pages per source (photo/video), 1-5"
     ),
     include: list[str] | None = typer.Option(
         None, "--include", "-i", help="posts, profile (both), avatar, banner (repeatable)"
@@ -47,8 +50,8 @@ def main(
     exclude: list[str] | None = typer.Option(
         None, "--exclude", help="posts, profile (both), avatar, banner"
     ),
-    photos_only: bool = typer.Option(False, "--photos-only", help="Photos only"),
-    videos_only: bool = typer.Option(False, "--videos-only", help="Videos only"),
+    photos_only: bool = typer.Option(False, "--photos-only", help="Post photos only"),
+    videos_only: bool = typer.Option(False, "--videos-only", help="Post videos only"),
     profile: bool = typer.Option(False, "--profile", help="Avatar and banner only"),
     profile_pic_only: bool = typer.Option(False, "--profile-pic-only", help="Avatar only"),
     filename_template: str | None = typer.Option(None, "--filename-template"),
@@ -71,36 +74,40 @@ def main(
         if impersonate is not None:
             validate_impersonate_target(impersonate)
         selected, warn = select_content(
-            include, exclude, profile_pic_only=profile_pic_only, profile=profile
+            include, exclude, profile_pic_only=profile_pic_only, profile=profile,
+            photos_only=photos_only, videos_only=videos_only,
         )
-        if cookies is not None and cookies_from_browser:
-            raise ValueError("choose either --cookies or --cookies-from-browser")
-        if cookies_from_browser and cookies_from_browser.lower() not in SUPPORTED_BROWSERS:
-            raise ValueError(
-                "unsupported --cookies-from-browser source; use one of: "
-                + ", ".join(sorted(SUPPORTED_BROWSERS))
-            )
-        if cookies is not None and not cookies.is_file():
-            raise ValueError("--cookies must name an existing Netscape cookies file")
+        browser = validate_cookie_source(
+            cookies=cookies, cookies_from_browser=cookies_from_browser
+        )
         if limit is not None and limit < 1:
             raise ValueError("--limit must be positive")
-        if not 1 <= max_pages <= 5:
+        if media_limit is not None and media_limit < 1:
+            raise ValueError("--media-limit must be positive")
+        if max_pages is not None and not 1 <= max_pages <= 5:
             raise ValueError("--max-pages must be between 1 and 5")
         if cooldown < 0 or batch_cooldown < 0 or rps <= 0:
             raise ValueError("cooldown must be nonnegative and --rps must be positive")
         if warn:
-            err_console.print(
-                "warning — --include takes precedence over --profile and --profile-pic-only"
-            )
+            if photos_only or videos_only:
+                err_console.print(
+                    "warning — --include controls content scope; --photos-only/--videos-only "
+                    "still filter post media"
+                )
+            else:
+                err_console.print(
+                    "warning — --include takes precedence over --profile and --profile-pic-only"
+                )
         execute_scrape(
             RunOptions(
                 username=username,
                 selected=frozenset(selected),
                 profile_pic_only=profile_pic_only and include is None and not profile,
                 cookies=cookies,
-                cookies_from_browser=cookies_from_browser.lower() if cookies_from_browser else None,
+                cookies_from_browser=browser,
                 dest=dest,
                 limit=limit,
+                media_limit=media_limit,
                 max_pages=max_pages,
                 photos_only=photos_only,
                 videos_only=videos_only,

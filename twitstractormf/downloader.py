@@ -19,7 +19,7 @@ from twitstractormf._internal.download.transfer import (
 from twitstractormf._internal.download.urls import is_valid_media_url as is_valid_media_url
 from twitstractormf.archive import ArchiveError, DownloadLedger, ledger_path_for
 from twitstractormf.models import Media
-from twitstractormf.rate_limit import BatchCooldownLimiter
+from twitstractormf.rate_limit import BatchCooldownLimiter, RequestPacer
 from twitstractormf.safety import SiteRestriction
 
 # Default pacing mirrors the CLI defaults; Twitscraper injects its own limiter
@@ -60,6 +60,7 @@ def download_media(
     archive: bool = False,
     archive_root: str | Path | None = None,
     limiter: BatchCooldownLimiter | None = None,
+    pacer: RequestPacer | None = None,
     rate_limit: bool = True,
 ) -> DownloadOutcome:
     """Download one resolved item; never retry restricted URLs or follow redirects.
@@ -106,6 +107,8 @@ def download_media(
     use_limiter = limiter if limiter is not None else _default_download_limiter
     if rate_limit and use_limiter.enabled:
         use_limiter.wait()
+    if rate_limit and pacer is not None:
+        pacer.wait()
     owned_client = client is None
     if client is None:
         client = build_client(
@@ -113,10 +116,18 @@ def download_media(
             timeout=30.0,
             total_timeout=900.0,
         )
+
+    def before_retry() -> None:
+        if rate_limit and use_limiter.enabled:
+            use_limiter.wait()
+        if rate_limit and pacer is not None:
+            pacer.wait()
+
     try:
         written = transfer_media(
             media, out, client=client, stop_on_restriction=stop_on_restriction,
             overwrite=overwrite, max_bytes=max_bytes,
+            before_retry=before_retry,
         )
     except SiteRestriction:
         raise
@@ -125,9 +136,11 @@ def download_media(
     except (httpx.HTTPError, OSError):
         return DownloadOutcome(None, DownloadStatus.FAILED)
     finally:
+        if rate_limit and pacer is not None:
+            pacer.note_external_activity()
         if owned_client:
             client.close()
-    if written:
+    if written and rate_limit and use_limiter.enabled:
         use_limiter.increment()
     if ledger is not None and written:
         try:

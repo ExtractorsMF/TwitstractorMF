@@ -5,15 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from twitstractormf._internal.command.auth import load_cli_cookies
 from twitstractormf._internal.command.output import console, err_console, report_scrape
+from twitstractormf._internal.command.paths import render_dest, validate_directory_template
 from twitstractormf._internal.scrape.report import ScrapeReport
-from twitstractormf.auth import load_from_browser
 from twitstractormf.client import Twitscraper
 from twitstractormf.downloader import DownloadOutcome, DownloadStatus
 from twitstractormf.models import Media
-from twitstractormf.template import render_directory
 
 _PROFILE_MAX_BYTES = 20 * 1024 * 1024
+_MAX_CONSECUTIVE_MEDIA_FAILURES = 2
+_MEDIA_FAILURE_STOP = "consecutive media failures"
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,8 @@ class RunOptions:
     cookies_from_browser: str | None
     dest: Path
     limit: int | None
-    max_pages: int
+    media_limit: int | None
+    max_pages: int | None
     photos_only: bool
     videos_only: bool
     filename_template: str | None
@@ -43,31 +46,7 @@ class RunOptions:
     verbose: bool
 
 
-def _render_dest(
-    base: Path,
-    template: str | None,
-    *,
-    username: str,
-    subcategory: str,
-) -> Path:
-    if not template:
-        return base
-    relative = render_directory(
-        template,
-        username=username,
-        category="twitter",
-        subcategory=subcategory,
-    )
-    dest = base / relative
-    if not dest.resolve().is_relative_to(base.resolve()):
-        raise ValueError("--directory-template resolves outside --dest")
-    return dest
 
-
-def _validate_directory_template(base: Path, template: str | None, username: str) -> None:
-    # Validate before cookies/browser/network so a broken template cannot waste
-    # an authenticated page visit.
-    _render_dest(base, template, username=username, subcategory="posts")
 
 
 def _count_outcome(report: ScrapeReport, outcome: DownloadOutcome) -> None:
@@ -89,14 +68,29 @@ def _print_path(outcome: DownloadOutcome) -> None:
 
 
 def _run_posts(
-    scraper: Twitscraper, options: RunOptions, report: ScrapeReport
-) -> None:
+    scraper: Twitscraper, options: RunOptions, report: ScrapeReport, remaining: int | None
+) -> int | None:
     if options.verbose:
         err_console.print(
             f"listing posts for @{options.username}", soft_wrap=True
         )
-    posts = scraper.get_posts(options.username, limit=options.limit)
+    media_type = "image" if options.photos_only else "video" if options.videos_only else None
+    # The walker bounds pages independently of the post limit. Fetch the same
+    # bounded pages, then apply --limit to eligible posts instead of accidentally
+    # selecting a photo-only post for --videos-only.
+    if options.photos_only:
+        posts = scraper.get_posts(options.username, limit=None, source="photo")
+    elif options.videos_only:
+        posts = scraper.get_posts(options.username, limit=None, source="video")
+    else:
+        posts = scraper.get_posts(options.username, limit=options.limit)
     listed = replace(scraper.last_report)
+    if media_type is not None:
+        posts = [post for post in posts if any(m.type == media_type for m in post.media)]
+        if options.limit is not None:
+            posts = posts[:options.limit]
+        listed.posts = len(posts)
+        listed.media = sum(len(post.media) for post in posts)
     if options.verbose:
         err_console.print(
             f"listed {listed.posts} post(s) across {listed.pages_fetched} page(s)",
@@ -111,6 +105,7 @@ def _run_posts(
     report.stop_reason = listed.stop_reason
     report.api_error = listed.api_error
 
+    consecutive_failures = 0
     for post in posts:
         for media in post.media:
             if options.photos_only and media.type != "image":
@@ -119,11 +114,15 @@ def _run_posts(
             if options.videos_only and media.type != "video":
                 report.filtered += 1
                 continue
+            if remaining == 0:
+                return remaining
+            if remaining is not None:
+                remaining -= 1
             if options.get_urls:
                 console.print(media.url, soft_wrap=True)
                 continue
             folder = "videos" if media.type == "video" else "photos"
-            dest = _render_dest(
+            dest = render_dest(
                 options.dest,
                 options.directory_template,
                 username=options.username,
@@ -142,11 +141,21 @@ def _run_posts(
             )
             _count_outcome(report, outcome)
             _print_path(outcome)
+            consecutive_failures = (
+                consecutive_failures + 1
+                if outcome.status in {DownloadStatus.BLOCKED, DownloadStatus.FAILED}
+                else 0
+            )
+            if consecutive_failures >= _MAX_CONSECUTIVE_MEDIA_FAILURES:
+                report.truncated = True
+                report.stop_reason = _MEDIA_FAILURE_STOP
+                return remaining
+    return remaining
 
 
 def _run_profile(
-    scraper: Twitscraper, options: RunOptions, report: ScrapeReport
-) -> None:
+    scraper: Twitscraper, options: RunOptions, report: ScrapeReport, remaining: int | None
+) -> int | None:
     want_avatar = "avatar" in options.selected
     want_banner = "banner" in options.selected
     if options.verbose:
@@ -170,19 +179,28 @@ def _run_profile(
     report.media += len(found)
     if options.get_urls:
         for kind, media in found:
+            if remaining == 0:
+                break
             console.print(media.url, soft_wrap=True)
+            if remaining is not None:
+                remaining -= 1
             if kind == "avatar":
                 report.profile_pic = True
             else:
                 report.banner = True
-        return
-    dest = _render_dest(
+        return remaining
+    dest = render_dest(
         options.dest,
         options.directory_template,
         username=options.username,
         subcategory="profile",
     )
+    consecutive_failures = 0
     for kind, media in found:
+        if remaining == 0:
+            break
+        if remaining is not None:
+            remaining -= 1
         outcome = scraper.download(
             media,
             dest,
@@ -196,6 +214,15 @@ def _run_profile(
         )
         _count_outcome(report, outcome)
         _print_path(outcome)
+        consecutive_failures = (
+            consecutive_failures + 1
+            if outcome.status in {DownloadStatus.BLOCKED, DownloadStatus.FAILED}
+            else 0
+        )
+        if consecutive_failures >= _MAX_CONSECUTIVE_MEDIA_FAILURES:
+            report.truncated = True
+            report.stop_reason = _MEDIA_FAILURE_STOP
+            break
         if outcome.path is not None and outcome.status in {
             DownloadStatus.DOWNLOADED,
             DownloadStatus.ADOPTED,
@@ -205,21 +232,22 @@ def _run_profile(
                 report.profile_pic = True
             else:
                 report.banner = True
+    return remaining
 
 
 def execute_scrape(options: RunOptions) -> None:
     """Download selected posts and/or profile assets with one shared session."""
     if options.photos_only and options.videos_only:
         raise ValueError("choose either --photos-only or --videos-only")
-    _validate_directory_template(
+    if options.media_limit is not None and options.media_limit < 1:
+        raise ValueError("--media-limit must be positive")
+    validate_directory_template(
         options.dest, options.directory_template, options.username
     )
-    cookies = (
-        load_from_browser(options.cookies_from_browser)
-        if options.cookies_from_browser is not None else options.cookies
+    cookies = load_cli_cookies(
+        cookies=options.cookies, cookies_from_browser=options.cookies_from_browser
     )
-    if cookies is None:
-        raise ValueError("X access requires --cookies or --cookies-from-browser")
+    max_pages_per_source = options.max_pages if options.max_pages is not None else 5
     with Twitscraper(
         cookies=cookies,
         impersonate=options.impersonate,
@@ -230,13 +258,20 @@ def execute_scrape(options: RunOptions) -> None:
         rps=options.rps,
         archive=options.archive,
         stop_on_restriction=options.stop_on_restriction,
-        max_pages_per_source=options.max_pages,
+        max_pages_per_source=max_pages_per_source,
     ) as scraper:
         report = ScrapeReport()
+        remaining = options.media_limit
         if "posts" in options.selected:
-            _run_posts(scraper, options, report)
-        if "avatar" in options.selected or "banner" in options.selected:
-            _run_profile(scraper, options, report)
+            remaining = _run_posts(scraper, options, report, remaining)
+        if (
+            remaining != 0
+            and report.stop_reason != _MEDIA_FAILURE_STOP
+            and ("avatar" in options.selected or "banner" in options.selected)
+        ):
+            _run_profile(scraper, options, report, remaining)
         report_scrape(report)
         if report.failed:
             raise ValueError("one or more X media items failed or were blocked")
+        if report.api_error:
+            raise ValueError("X timeline listing failed; downloaded results are partial")

@@ -174,7 +174,36 @@ def test_download_media_paces_only_actual_writes(tmp_path: Path):
             _media(), tmp_path, client=client, limiter=limiter,  # type: ignore[arg-type]
             rate_limit=False, overwrite=True,
         ).status is DownloadStatus.DOWNLOADED
-    assert limiter.calls == ["wait", "increment", "increment"]
+    assert limiter.calls == ["wait", "increment"]
+
+
+def test_retry_waits_for_download_limiter(tmp_path: Path):
+    calls: list[str] = []
+
+    class RecordingLimiter:
+        enabled = True
+
+        def wait(self) -> None:
+            calls.append("wait")
+
+        def increment(self) -> None:
+            calls.append("increment")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append("request")
+        if calls.count("request") == 1:
+            return httpx.Response(503)
+        return httpx.Response(
+            200, headers={"content-type": "image/jpeg"}, content=b"photo"
+        )
+
+    with _client(handler) as client:
+        outcome = download_media(
+            _media(), tmp_path, client=client,
+            limiter=RecordingLimiter(),  # type: ignore[arg-type]
+        )
+    assert outcome.status is DownloadStatus.DOWNLOADED
+    assert calls == ["wait", "request", "wait", "request", "increment"]
 
 
 def test_transient_5xx_retries_with_bounded_backoff(tmp_path: Path, monkeypatch):

@@ -22,7 +22,7 @@ from twitstractormf._internal.scrape.listing import fetch_profile, scrape_posts
 from twitstractormf._internal.scrape.report import ScrapeReport
 from twitstractormf._internal.scrape.walker import FetchPage, WalkResult, walk_timelines
 from twitstractormf.models import Post, Profile
-from twitstractormf.rate_limit import RateLimitConfig
+from twitstractormf.rate_limit import RateLimitConfig, RequestPacer
 
 
 class TwitsAPI:
@@ -33,7 +33,8 @@ class TwitsAPI:
         cookies: CookieJar | None = None,
         timeout: float = 15.0,
         rate_limit: RateLimitConfig | None = None,
-        max_pages_per_source: int = 1,
+        pacer: RequestPacer | None = None,
+        max_pages_per_source: int = 5,
         impersonate: str | None = None,
     ) -> None:
         if impersonate is not None:
@@ -42,10 +43,12 @@ class TwitsAPI:
         self.cookies = cookies
         self.timeout = timeout
         self.rate_limit = rate_limit
+        self.pacer = pacer
         self.max_pages_per_source = max_pages_per_source
         self.impersonate = impersonate
         self.last_report = ScrapeReport()
         self.last_owner_user_id: str | None = None
+        self._last_owner_username: str | None = None
 
     def parse_page(
         self,
@@ -131,7 +134,7 @@ class TwitsAPI:
         *,
         username: str,
         owner_user_id: str,
-        max_pages_per_source: int = 1,
+        max_pages_per_source: int = 5,
         limit: int | None = None,
     ) -> WalkResult:
         """Run the bounded offline/test walker with a caller-supplied source."""
@@ -156,25 +159,46 @@ class TwitsAPI:
             raise ValueError(
                 "an authorized X session is required for profile discovery"
             )
+        if self.pacer is not None:
+            self.pacer.wait()
         profile = fetch_profile(
             username,
             cookies=self.cookies,
             include_avatar=include_avatar,
             include_banner=include_banner,
+            pacer=self.pacer,
+            stop_on_restriction=self.stop_on_restriction,
         )
+        if self.pacer is not None:
+            self.pacer.note_external_activity()
         self.last_report = ScrapeReport(
             profile_pic=profile.profile_pic_media is not None,
             banner=profile.banner_media is not None,
         )
-        if self.last_owner_user_id and profile.username.lower() == username.lower():
+        if (
+            self.last_owner_user_id
+            and self._last_owner_username == username.lower()
+            and profile.username.lower() == username.lower()
+        ):
             return profile.model_copy(update={"user_id": self.last_owner_user_id})
         return profile
 
-    def get_posts(self, username: str, *, limit: int | None = None) -> list[Post]:
+    def get_posts(
+        self, username: str, *, limit: int | None = None,
+        source: TimelineSource | None = None,
+    ) -> list[Post]:
+        # Never carry a previously verified numeric ID into a new profile,
+        # including when discovery of the new profile fails.
+        self.last_owner_user_id = None
+        self._last_owner_username = None
         if not isinstance(self.cookies, CookieJar):
             raise ValueError(
                 "an authorized X session is required for timeline discovery"
             )
+        if source not in {None, "photo", "video"}:
+            raise ValueError("invalid X timeline source")
+        if self.pacer is not None:
+            self.pacer.wait()
         result = scrape_posts(
             username,
             cookies=self.cookies,
@@ -184,9 +208,15 @@ class TwitsAPI:
             rate_limit=self.rate_limit,
             stop_on_restriction=self.stop_on_restriction,
             impersonate=self.impersonate,
+            pacer=self.pacer,
+            source=source,
         )
+        if self.pacer is not None:
+            self.pacer.note_external_activity()
         self.last_report = result.report
         self.last_owner_user_id = result.owner_user_id or None
+        if self.last_owner_user_id:
+            self._last_owner_username = username.lower()
         return result.posts
 
     def close(self) -> None:

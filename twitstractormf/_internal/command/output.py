@@ -24,6 +24,12 @@ def report_scrape(report: ScrapeReport) -> None:
             f"warning — {report.unresolved} media item(s) have no verified downloadable URL",
             soft_wrap=True,
         )
+    if report.api_error:
+        err_console.print(
+            "warning — X timeline request or response failed; only partial results "
+            "were processed",
+            soft_wrap=True,
+        )
     if report.truncated:
         err_console.print(
             f"warning — profile coverage is uncertain ({report.stop_reason or 'unknown reason'})",

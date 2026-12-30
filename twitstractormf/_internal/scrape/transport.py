@@ -163,6 +163,7 @@ class XTimelineTransport:
         timeout: float = 15.0,
         stop_on_restriction: bool = False,
         rate_limit: RateLimitConfig | None = None,
+        pacer: RequestPacer | None = None,
         max_requests: int = 2,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -200,7 +201,9 @@ class XTimelineTransport:
             timeout=timeout,
             total_timeout=max(120.0, timeout * 4),
         )
-        self._pacer = RequestPacer(rate_limit or RateLimitConfig(), clock=clock, sleep=sleep)
+        self._pacer = pacer or RequestPacer(
+            rate_limit or RateLimitConfig(), clock=clock, sleep=sleep
+        )
         self._max_requests = max_requests
         self._used = 0
         self._restricted = False

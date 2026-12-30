@@ -76,7 +76,7 @@ def test_facade_profile_downloads_use_profile_folder(monkeypatch, tmp_path: Path
 
     monkeypatch.setattr(
         "twitstractormf._internal.scrape.listing.discover_profile",
-        lambda username, jar, *, avatar, banner: (
+        lambda username, jar, *, avatar, banner, **kwargs: (
             avatar_media(AVATAR, username) if avatar else None,
             banner_media(BANNER, username, "image/jpeg") if banner else None,
         ),

@@ -18,7 +18,7 @@ from twitstractormf._internal.scrape.timeline_runner import discover_timeline_re
 from twitstractormf._internal.scrape.transport import XTimelineTransport
 from twitstractormf._internal.scrape.walker import WalkResult, walk_timelines
 from twitstractormf.models import Post, Profile
-from twitstractormf.rate_limit import RateLimitConfig
+from twitstractormf.rate_limit import RateLimitConfig, RequestPacer
 
 _HANDLE = re.compile(r"[A-Za-z0-9_]{1,15}")
 
@@ -31,6 +31,8 @@ def scrape_posts(
     max_pages_per_source: int = 1,
     timeout: float = 15.0,
     rate_limit: RateLimitConfig | None = None,
+    pacer: RequestPacer | None = None,
+    source: TimelineSource | None = None,
     stop_on_restriction: bool = False,
     impersonate: str | None = None,
 ) -> WalkResult:
@@ -45,8 +47,16 @@ def scrape_posts(
         isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
     ):
         raise ValueError("page budget must be 1–5 and post limit must be positive")
-    requests = discover_timeline_requests(username, cookies)
-    budget = min(10, max(2, 2 * max_pages_per_source))
+    if source not in {None, "photo", "video"}:
+        raise ValueError("invalid X timeline source")
+    requests = (
+        discover_timeline_requests(username, cookies)
+        if source is None
+        else discover_timeline_requests(username, cookies, source=source)
+    )
+    if pacer is not None:
+        pacer.note_external_activity()
+    budget = min(10, max(2, (1 if source is not None else 2) * max_pages_per_source))
     with XTimelineTransport(
         cookies=cookies,
         requests=requests,
@@ -55,16 +65,18 @@ def scrape_posts(
         stop_on_restriction=stop_on_restriction,
         rate_limit=rate_limit,
         max_requests=budget,
+        pacer=pacer,
     ) as transport:
-        first_photo = transport.fetch_page("photo", None)
+        primary: TimelineSource = source or "photo"
+        first_page = transport.fetch_page(primary, None)
         owner_user_id = resolve_owner_user_id(
-            first_photo, username=username, source="photo"
+            first_page, username=username, source=primary
         )
-        cached_photo: list[dict[str, Any]] = [first_photo]
+        cached_page: list[dict[str, Any]] = [first_page]
 
         def fetch_page(source: TimelineSource, cursor: str | None) -> dict[str, Any]:
-            if source == "photo" and cursor is None and cached_photo:
-                return cached_photo.pop()
+            if source == primary and cursor is None and cached_page:
+                return cached_page.pop()
             return transport.fetch_page(source, cursor)
 
         return walk_timelines(
@@ -73,6 +85,7 @@ def scrape_posts(
             owner_user_id=owner_user_id,
             max_pages_per_source=max_pages_per_source,
             limit=limit,
+            sources=(primary,) if source is not None else ("photo", "video"),
         )
 
 
@@ -81,7 +94,7 @@ def list_posts(
     *,
     limit: int | None = None,
     cookies: CookieJar | None = None,
-    max_pages_per_source: int = 1,
+    max_pages_per_source: int = 5,
     timeout: float = 15.0,
     rate_limit: RateLimitConfig | None = None,
     stop_on_restriction: bool = False,
@@ -107,6 +120,8 @@ def fetch_profile(
     cookies: CookieJar | None = None,
     include_avatar: bool = True,
     include_banner: bool = True,
+    stop_on_restriction: bool = False,
+    pacer: RequestPacer | None = None,
 ) -> Profile:
     """Resolve selected profile assets with one authorized browser visit."""
     if _HANDLE.fullmatch(username) is None:
@@ -115,8 +130,13 @@ def fetch_profile(
         raise ValueError("an authorized X session is required for profile discovery")
     if not include_avatar and not include_banner:
         raise ValueError("at least one profile image must be requested")
+    kwargs: dict[str, Any] = {}
+    if pacer is not None:
+        kwargs["pacer"] = pacer
+    if stop_on_restriction:
+        kwargs["stop_on_restriction"] = True
     avatar, banner = discover_profile(
-        username, cookies, avatar=include_avatar, banner=include_banner
+        username, cookies, avatar=include_avatar, banner=include_banner, **kwargs
     )
     return Profile(
         username=username,

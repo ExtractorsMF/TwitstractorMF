@@ -260,7 +260,7 @@ def test_injected_transport_feeds_both_sources_without_claiming_complete_coverag
             rate_limit=RateLimitConfig(enabled=False),
         ) as transport:
             result = TwitsAPI().walk_pages(
-                transport.fetch_page, username="demo", owner_user_id="42"
+                transport.fetch_page, username="demo", owner_user_id="42", max_pages_per_source=1
             )
     assert result.report.pages_fetched == 2
     assert result.report.api_error == ""

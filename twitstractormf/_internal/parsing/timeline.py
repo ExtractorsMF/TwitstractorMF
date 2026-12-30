@@ -49,14 +49,57 @@ def _image_extension(url: str) -> str | None:
     return ext if ext in _IMAGE_EXTENSIONS else None
 
 
-def _timestamp(tweet: dict[str, Any]) -> str | None:
-    millis = _mapping(tweet.get("details")).get("created_at_ms")
-    if millis is None:
+_TWITTER_SNOWFLAKE_EPOCH_MS = 1288834974657
+
+
+def _parse_epoch_ms(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
         return None
     try:
-        return datetime.fromtimestamp(int(millis) / 1000, timezone.utc).isoformat()
+        return datetime.fromtimestamp(int(value) / 1000, timezone.utc).isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
+
+
+def _timestamp(tweet: dict[str, Any]) -> str | None:
+    details = _mapping(tweet.get("details"))
+    legacy = _mapping(tweet.get("legacy"))
+    for millis in (
+        details.get("created_at_ms"),
+        legacy.get("created_at_ms"),
+        tweet.get("created_at_ms"),
+    ):
+        parsed = _parse_epoch_ms(millis)
+        if parsed:
+            return parsed
+    for raw in (legacy.get("created_at"), details.get("created_at"), tweet.get("created_at")):
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            dt = datetime.strptime(raw, "%a %b %d %H:%M:%S %z %Y")
+            return dt.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError):
+            pass
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError):
+            continue
+    for raw_id in (tweet.get("rest_id"), tweet.get("id")):
+        if raw_id is None or isinstance(raw_id, bool):
+            continue
+        try:
+            snowflake = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if snowflake <= 0:
+            continue
+        parsed = _parse_epoch_ms((snowflake >> 22) + _TWITTER_SNOWFLAKE_EPOCH_MS)
+        if parsed:
+            return parsed
+    return None
 
 
 def _media_for_post(
@@ -137,6 +180,15 @@ def _media_for_post(
     return media, unresolved
 
 
+def _unwrap_tweet_result(result: Any) -> dict[str, Any]:
+    mapped = _mapping(result)
+    if mapped.get("__typename") == "TweetWithVisibilityResults":
+        inner = _mapping(mapped.get("tweet"))
+        if inner:
+            return inner
+    return mapped
+
+
 def _tweet_nodes(instructions: list[Any]) -> list[dict[str, Any]]:
     nodes: list[dict[str, Any]] = []
     for raw_instruction in instructions:
@@ -144,13 +196,15 @@ def _tweet_nodes(instructions: list[Any]) -> list[dict[str, Any]]:
         for raw_module in instruction.get("module_items") or []:
             item = _mapping(_mapping(raw_module).get("item"))
             content = _mapping(item.get("itemContent"))
-            tweet = _mapping(_mapping(content.get("tweet_results")).get("result"))
+            tweet = _unwrap_tweet_result(
+                _mapping(_mapping(content.get("tweet_results")).get("result"))
+            )
             if tweet:
                 nodes.append(tweet)
         for raw_entry in instruction.get("entries") or []:
             entry = _mapping(raw_entry)
             content = _mapping(entry.get("content"))
-            tweet = _mapping(
+            tweet = _unwrap_tweet_result(
                 _mapping(
                     _mapping(content.get("itemContent")).get("tweet_results")
                 ).get("result")

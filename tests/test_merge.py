@@ -69,3 +69,23 @@ def test_duplicate_post_and_media_across_sources_are_idempotent():
     assert len(merged.posts) == 1
     assert [media.id for media in merged.posts[0].media] == ["postA"]
     assert merged.unresolved == []
+
+
+def test_later_page_different_media_claiming_same_slot_is_not_misnamed():
+    first = _parse(_photo_page(_post("postA", [_photo("p1", "a.jpg")])), "photo")
+    later = _parse(_photo_page(_post("postA", [_photo("p2", "b.jpg")])), "photo")
+    merged = merge_timeline_pages([first, later], [])
+
+    assert [media.file_id for media in merged.posts[0].media] == ["p1"]
+    assert [(item.media_id, item.reason) for item in merged.unresolved] == [
+        ("p2", "media_index_conflict")
+    ]
+
+
+def test_duplicate_page_cannot_replace_an_original_media_with_thumbnail():
+    original = _parse(_photo_page(_post("postA", [_video("v1")])), "photo")
+    duplicate = _parse(_photo_page(_post("postA", [_video("v1")])), "photo")
+    merged = merge_timeline_pages([original, duplicate], [])
+    assert len(merged.posts[0].media) == 1
+    assert merged.posts[0].media[0].type == "video"
+    assert merged.posts[0].media[0].url.endswith("best.mp4")

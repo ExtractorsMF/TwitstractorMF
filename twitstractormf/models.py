@@ -63,7 +63,34 @@ class Media(BaseModel):
                 version=version or "",
                 file_id=file_id or self.file_id,
             )
-        return f"{sanitize_filename(self.id)}.{self.ext}"
+        is_profile = (
+            subcategory == "profile"
+            or self.id.endswith("_profile")
+            or self.url.startswith("https://pbs.twimg.com/profile_images/")
+            or self.url.startswith("https://pbs.twimg.com/profile_banners/")
+        )
+        if is_profile:
+            return f"{sanitize_filename(self.id)}.{self.ext}"
+        from twitstractormf.template import render_filename
+
+        default_template = (
+            "{date:%Y-%m-%d}_{post_id}_{num:02d}.{extension}"
+            if date_iso
+            else "{post_id}_{num:02d}.{extension}"
+        )
+        return render_filename(
+            default_template,
+            post_id=self.post_id,
+            media_id=file_id or self.file_id or self.id,
+            username=username or self.post_id,
+            category=category,
+            subcategory=subcategory,
+            extension=self.ext,
+            num=self.index,
+            date_iso=date_iso,
+            version=version or "",
+            file_id=file_id or self.file_id,
+        )
 
 
 class Post(BaseModel):

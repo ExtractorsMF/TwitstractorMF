@@ -111,6 +111,10 @@ class PassivePageObserver:
                 # The _attached guard still prevents any later processing.
                 pass
 
+    @property
+    def photo_timeline_empty(self) -> bool:
+        return self._discovery.photo_timeline_empty
+
     def _on_response(self, response: BrowserResponse) -> None:
         try:
             if not self._attached or self._finished:
@@ -165,7 +169,9 @@ class PassivePageObserver:
             self._invalid = True
             self.detach()
 
-    def complete(self) -> dict[TimelineSource, TimelineRequest]:
+    def complete(
+        self, *, allow_photo_only: bool = False, allow_video_only: bool = False
+    ) -> dict[TimelineSource, TimelineRequest]:
         """The owner calls this only after ending its normal navigation."""
         if self._finished:
             raise DiscoveryIncomplete("X page observation has already ended")
@@ -174,7 +180,9 @@ class PassivePageObserver:
                 raise SiteRestriction("X browser session was restricted")
             if self._invalid:
                 raise DiscoveryIncomplete("X page observation could not be verified")
-            return self._discovery.complete()
+            return self._discovery.complete(
+                allow_photo_only=allow_photo_only, allow_video_only=allow_video_only
+            )
         finally:
             self._finished = True
             self.detach()

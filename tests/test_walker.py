@@ -37,7 +37,7 @@ def test_bounded_walk_reconciles_video_and_counts_once():
         return _video_page(_post("postA", [_video("v1")]), bottom="video-next")
 
     api = TwitsAPI()
-    result = api.walk_pages(fetch, username="demo", owner_user_id=OWNER)
+    result = api.walk_pages(fetch, username="demo", owner_user_id=OWNER, max_pages_per_source=1)
     assert calls == [("photo", None), ("video", None)]
     assert [media.type for media in result.posts[0].media] == ["video", "image"]
     assert result.unresolved == []
@@ -66,6 +66,43 @@ def test_repeated_cursor_stops_without_more_requests():
         "photo": "cursor_repeated", "video": "cursor_repeated"
     }
     assert result.report.truncated
+
+
+def test_later_page_can_add_media_to_an_existing_post():
+    def fetch(source: str, cursor: str | None) -> dict:
+        if source == "video":
+            return _video_page(bottom="end")
+        if cursor is None:
+            return _photo_page(_post("postA", [_photo("one", "one.jpg")]), bottom="next")
+        return _photo_page(
+            _post("postA", [_photo("one", "one.jpg"), _photo("two", "two.jpg")]),
+            bottom="end",
+        )
+
+    result = walk_timelines(
+        fetch, username="demo", owner_user_id=OWNER, max_pages_per_source=2,
+    )
+    assert len(result.posts) == 1
+    assert [media.file_id for media in result.posts[0].media] == ["one", "two"]
+    assert [media.id for media in result.posts[0].media] == ["postA_1", "postA_2"]
+    assert result.report.media == 2
+
+
+def test_later_page_can_resolve_unavailable_variant_for_same_media():
+    def fetch(source: str, cursor: str | None) -> dict:
+        if source == "video":
+            return _video_page(bottom="end")
+        if cursor is None:
+            return _photo_page(
+                _post("postA", [_video("v1", with_variants=False)]), bottom="next"
+            )
+        return _photo_page(_post("postA", [_video("v1")]), bottom="end")
+
+    result = walk_timelines(
+        fetch, username="demo", owner_user_id=OWNER, max_pages_per_source=2,
+    )
+    assert [media.file_id for media in result.posts[0].media] == ["v1"]
+    assert result.unresolved == []
 
 
 def test_partial_results_survive_ordinary_failure_without_leaking_message():

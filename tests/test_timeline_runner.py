@@ -103,6 +103,7 @@ class FakePage:
         emit_photo: bool = True,
         redirect_url: str | None = None,
         extra_graphql_routes: int = 0,
+        visible_own_photo: bool = False,
     ):
         self.url = "https://x.com/demo/media"
         self.callbacks: list = []
@@ -116,6 +117,7 @@ class FakePage:
         self.emit_photo = emit_photo
         self.redirect_url = redirect_url
         self.extra_graphql_routes = extra_graphql_routes
+        self.visible_own_photo = visible_own_photo
         self.photo_response = FakeResponse("photo")
         self.video_response = FakeResponse("video") if emit_video else None
         self.recorded_routes: list = []
@@ -168,6 +170,10 @@ class FakePage:
             return FakeLocator(self, "Videos")
         return EmptyLocator()
 
+    def evaluate(self, script: str, username: str) -> bool:
+        assert username == "demo"
+        return self.visible_own_photo
+
     def close(self) -> None:
         self.closed = True
 
@@ -203,6 +209,42 @@ def test_two_sources_are_observed_after_photo_and_video_controls():
     assert "x-csrf-token" not in page.photo_response.request.read_keys
 
 
+def test_photo_only_does_not_click_or_require_video_control():
+    page = FakePage(emit_video=False)
+    assert set(_timeline_requests_from_page(page, "demo", source="photo")) == {"photo"}
+    assert page.clicks == ["Photos"]
+
+
+def test_video_only_uses_verified_video_without_photo_response():
+    page = FakePage(emit_photo=False)
+    assert set(_timeline_requests_from_page(page, "demo", source="video")) == {"video"}
+    assert page.clicks == ["Videos"]
+
+
+def test_video_only_fails_closed_when_video_response_is_missing():
+    page = FakePage(emit_video=False)
+    with pytest.raises(DiscoveryIncomplete, match="requested X timeline"):
+        _timeline_requests_from_page(page, "demo", source="video")
+
+
+def test_spanish_media_tabs_use_explicit_localized_controls():
+    class SpanishPage(FakePage):
+        def get_by_role(self, role: str, *, name: str, exact: bool = True):
+            if role == "tab" and name == "Fotos":
+                return FakeLocator(self, "Fotos")
+            if role == "menuitem" and name == "Vídeos":
+                return FakeLocator(self, "Videos")
+            return EmptyLocator()
+
+        def get_by_text(self, text: str, *, exact: bool = True):
+            return EmptyLocator()
+
+    page = SpanishPage()
+    requests = _timeline_requests_from_page(page, "demo")
+    assert set(requests) == {"photo", "video"}
+    assert page.clicks == ["Fotos", "Videos"]
+
+
 def test_restriction_closes_page_and_discards_partial_observation():
     page = FakePage(restrict=True)
     with pytest.raises(SiteRestriction):
@@ -211,19 +253,48 @@ def test_restriction_closes_page_and_discards_partial_observation():
     assert page.callbacks == []
 
 
-def test_missing_video_source_is_not_claimed_complete():
+def test_missing_video_response_returns_verified_photo_only():
     page = FakePage(emit_video=False)
+    requests = _timeline_requests_from_page(page, "demo")
+    assert set(requests) == {"photo"}
+    assert page.callbacks == []
+
+
+def test_missing_video_control_preserves_only_observed_photo_without_scrolling():
+    page = FakePage()
+    page.get_by_text = lambda text, exact=True: EmptyLocator()  # type: ignore[method-assign]
+    requests = _timeline_requests_from_page(page, "demo")
+    assert set(requests) == {"photo"}
+    assert page.clicks == ["Photos"]
+    assert page.callbacks == []
+
+
+def test_missing_both_sources_fails_closed_even_without_video_control():
+    page = FakePage(emit_photo=False, emit_video=False)
+    page.get_by_text = lambda text, exact=True: EmptyLocator()  # type: ignore[method-assign]
     with pytest.raises(DiscoveryIncomplete):
         _timeline_requests_from_page(page, "demo")
     assert page.callbacks == []
 
 
-def test_missing_video_control_fails_without_scrolling():
-    page = FakePage()
-    page.get_by_text = lambda text, exact=True: EmptyLocator()  # type: ignore[method-assign]
-    with pytest.raises(ValueError, match="video timeline"):
+def test_visible_own_photo_with_empty_observed_timeline_fails_explicitly():
+    page = FakePage(visible_own_photo=True)
+    with pytest.raises(DiscoveryIncomplete, match="empty while own profile photos"):
         _timeline_requests_from_page(page, "demo")
+    assert page.clicks == ["Photos"]
     assert page.callbacks == []
+
+
+def test_visible_photo_with_observed_tweet_does_not_trigger_empty_mismatch():
+    page = FakePage(visible_own_photo=True)
+    assert page.photo_response.body is not None
+    result = page.photo_response.body["data"]["user_result_by_screen_name"]["result"]
+    result["profile_user_photo_timeline"]["timeline"]["instructions"] = [
+        {"module_items": [{
+            "item": {"itemContent": {"tweet_results": {"result": {"rest_id": "1"}}}}
+        }]}
+    ]
+    assert set(_timeline_requests_from_page(page, "demo")) == {"photo", "video"}
 
 
 def test_redirect_away_from_media_tab_fails_closed():

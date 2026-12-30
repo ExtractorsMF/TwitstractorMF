@@ -40,6 +40,8 @@ def select_content(
     *,
     profile_pic_only: bool,
     profile: bool = False,
+    photos_only: bool = False,
+    videos_only: bool = False,
 ) -> tuple[set[str], bool]:
     requested, rejected = _tokens(include), _tokens(exclude)
     for kind in requested + rejected:
@@ -47,15 +49,23 @@ def select_content(
             raise ValueError(
                 f"unknown content type: {kind!r} (valid: avatar, banner, posts, profile)"
             )
-    precedence_warning = include is not None and (profile_pic_only or profile)
+    if photos_only and videos_only:
+        raise ValueError("choose either --photos-only or --videos-only")
+    precedence_warning = include is not None and (
+        profile_pic_only or profile or photos_only or videos_only
+    )
     if include is not None:
         selected = set(requested)
     elif profile and profile_pic_only:
         raise ValueError("choose either --profile or --profile-pic-only")
+    elif (profile or profile_pic_only) and (photos_only or videos_only):
+        raise ValueError("choose a profile-only or a post-media-only shortcut")
     elif profile:
         selected = {"profile"}
     elif profile_pic_only:
         selected = {"avatar"}
+    elif photos_only or videos_only:
+        selected = {"posts"}
     else:
         selected = set(VALID_TYPES)
 

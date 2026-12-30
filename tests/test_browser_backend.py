@@ -1,6 +1,14 @@
 from __future__ import annotations
 
-from twitstractormf._backend import chromium_executable_path
+import pytest
+
+from twitstractormf._backend import chromium_executable_path, chromium_user_agent
+
+
+def test_browser_user_agent_matches_launched_major_version():
+    assert "Chrome/159.0.0.0" in chromium_user_agent("159.2.3.4")
+    with pytest.raises(ValueError, match="version"):
+        chromium_user_agent("not-a-browser-version")
 
 
 def test_chromium_executable_path_prefers_env(monkeypatch):

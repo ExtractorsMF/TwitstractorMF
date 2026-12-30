@@ -48,7 +48,7 @@ def test_opt_in_and_filename_changes_keep_one_download(tmp_path: Path):
     assert len(ledger_path_for(tmp_path).read_text().splitlines()) == 1
     record = json.loads(ledger_path_for(tmp_path).read_text().splitlines()[0])
     assert (record["post_id"], record["index"], record["path"]) == (
-        "post", 1, "photos/post_1.jpg"
+        "post", 1, "photos/post_01.jpg"
     )
 
 

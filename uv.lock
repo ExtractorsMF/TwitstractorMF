@@ -1330,6 +1330,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx", extra = ["http2"] },
+    { name = "playwright" },
     { name = "pydantic" },
     { name = "rich" },
     { name = "typer", version = "0.29.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1339,9 +1340,6 @@ dependencies = [
 [package.optional-dependencies]
 antibot = [
     { name = "curl-cffi" },
-]
-avatar = [
-    { name = "playwright" },
 ]
 browser = [
     { name = "browser-cookie3" },
@@ -1360,7 +1358,7 @@ requires-dist = [
     { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.26" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
-    { name = "playwright", marker = "extra == 'avatar'", specifier = ">=1.55,<2" },
+    { name = "playwright", specifier = ">=1.55,<2" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "rich", specifier = ">=13" },

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
-from twitstractormf._internal.parsing.timeline import TimelineSource
+from twitstractormf._internal.parsing.timeline import TimelineSource, _tweet_nodes
 from twitstractormf._internal.scrape.transport import TimelineRequest, XRequestError
 from twitstractormf.safety import SiteRestriction
 
@@ -45,6 +45,12 @@ class PassiveTimelineDiscovery:
         self._blocked = False
         self._closed = False
         self._invalid = False
+        self._photo_nodes_observed = False
+
+    @property
+    def photo_timeline_empty(self) -> bool:
+        """Only a verified photo response with no tweet nodes is considered empty."""
+        return "photo" in self._requests and not self._photo_nodes_observed
 
     def _invalidate(self) -> NoReturn:
         self._invalid = True
@@ -100,6 +106,8 @@ class PassiveTimelineDiscovery:
         timeline = source_data.get("timeline") if isinstance(source_data, dict) else None
         if not isinstance(timeline, dict) or not isinstance(timeline.get("instructions"), list):
             self._invalidate()
+        if source == "photo" and _tweet_nodes(timeline["instructions"]):
+            self._photo_nodes_observed = True
         try:
             spec = TimelineRequest.from_observed(
                 source=source,
@@ -121,10 +129,18 @@ class PassiveTimelineDiscovery:
         self._requests[source] = spec
         return True
 
-    def complete(self) -> dict[TimelineSource, TimelineRequest]:
+    def complete(
+        self, *, allow_photo_only: bool = False, allow_video_only: bool = False
+    ) -> dict[TimelineSource, TimelineRequest]:
         if self._blocked:
             raise SiteRestriction("X browser session was restricted")
-        if self._closed or self._invalid or set(self._requests) != {"photo", "video"}:
+        sources = set(self._requests)
+        accepted = [{"photo", "video"}]
+        if allow_photo_only:
+            accepted.append({"photo"})
+        if allow_video_only:
+            accepted.append({"video"})
+        if self._closed or self._invalid or sources not in accepted:
             raise DiscoveryIncomplete("both X timeline sources must be observed")
         return dict(self._requests)
 

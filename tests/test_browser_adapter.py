@@ -86,6 +86,14 @@ def test_missing_source_stays_disabled_and_unsubscribes():
         assert page.callbacks == []
 
 
+def test_photo_only_mode_accepts_only_verified_observation():
+    page = FakePage()
+    with PassivePageObserver(page, "demo") as observer:
+        page.emit(FakeResponse("photo"))
+        assert set(observer.complete(allow_photo_only=True)) == {"photo"}
+        assert page.callbacks == []
+
+
 @pytest.mark.parametrize(("status", "mime"), [(403, "application/json"), (200, "text/html")])
 def test_restriction_unsubscribes_without_parsing_body_or_credentials(status, mime):
     page = FakePage()

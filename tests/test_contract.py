@@ -24,7 +24,8 @@ def test_help_has_common_flags_and_banner():
     result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
     for flag in (
-        "--cookies", "--cookies-from-browser", "--dest", "--limit", "--include",
+        "--cookies", "--cookies-from-browser", "--dest", "--limit", "--media-limit",
+        "--include",
         "--exclude", "--photos-only", "--videos-only", "--profile", "--profile-pic-only",
         "--archive",
         "--get-urls", "--stop-on-restriction", "--impersonate", "--verbose",
@@ -34,6 +35,9 @@ def test_help_has_common_flags_and_banner():
 
 
 def test_selection_precedence_and_target_validation():
+    assert select_content(None, None, profile_pic_only=False) == (
+        {"posts", "avatar", "banner"}, False
+    )
     assert select_content(["posts,banner"], ["banner"], profile_pic_only=True) == (
         {"posts"}, True
     )
@@ -47,6 +51,15 @@ def test_selection_precedence_and_target_validation():
         {"banner"}, False
     )
     assert select_content(None, None, profile_pic_only=True) == ({"avatar"}, False)
+    assert select_content(None, None, profile_pic_only=False, photos_only=True) == (
+        {"posts"}, False
+    )
+    assert select_content(None, None, profile_pic_only=False, videos_only=True) == (
+        {"posts"}, False
+    )
+    assert select_content(
+        ["posts,profile"], None, profile_pic_only=False, photos_only=True
+    ) == ({"posts", "avatar", "banner"}, True)
     assert select_content(["profile"], ["avatar"], profile_pic_only=False) == (
         {"banner"}, False
     )
@@ -65,6 +78,10 @@ def test_selection_precedence_and_target_validation():
         select_content(None, ["avatar,banner"], profile=True, profile_pic_only=False)
     with pytest.raises(ValueError, match="choose either"):
         select_content(None, None, profile=True, profile_pic_only=True)
+    with pytest.raises(ValueError, match="shortcut"):
+        select_content(None, None, profile=True, profile_pic_only=False, photos_only=True)
+    with pytest.raises(ValueError, match="empty"):
+        select_content(None, ["posts"], profile_pic_only=False, videos_only=True)
 
 
 def test_posts_get_urls_is_a_dry_run_and_creates_no_destination(monkeypatch, tmp_path: Path):
@@ -81,7 +98,7 @@ def test_posts_get_urls_is_a_dry_run_and_creates_no_destination(monkeypatch, tmp
         )],
     )
 
-    def fake_get_posts(self, username, *, limit=None):
+    def fake_get_posts(self, username, *, limit=None, source=None):
         self.api.last_report = ScrapeReport(posts=1, media=1)
         return [post]
 
@@ -106,7 +123,9 @@ def test_media_naming_and_template_safety():
         id="postA_2", post_id="postA", index=2, type="image",
         url="https://pbs.twimg.com/media/test.jpg", ext=".JPG", file_id="mediaX",
     )
-    assert media.filename() == "postA_2.jpg"
+    # Default post name: date + post_id + number (falls back when date is missing).
+    assert media.filename() == "postA_02.jpg"
+    assert media.filename(date_iso="2024-01-01T00:00:00+00:00") == "2024-01-01_postA_02.jpg"
     assert media.filename(
         template="{date:%Y-%m-%d}_{post_id}_{num:02d}_{file_id}.{extension}",
         date_iso="2024-01-01T00:00:00+00:00",

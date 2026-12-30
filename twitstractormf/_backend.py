@@ -249,6 +249,20 @@ def chromium_launch_args() -> list[str]:
     return args
 
 
+def chromium_user_agent(browser_version: str) -> str:
+    """Use the major version of the launched browser, not a stale fixed one."""
+    import re
+
+    match = re.fullmatch(r"([1-9][0-9]{1,2})(?:\.[0-9]+)*", browser_version)
+    if match is None:
+        raise ValueError("Chromium browser version could not be verified")
+    major = match.group(1)
+    return (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
 def chromium_executable_path() -> str | None:
     """Optional system browser path (Brave/Chrome/Chromium) for Playwright.
 

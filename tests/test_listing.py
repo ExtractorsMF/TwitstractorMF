@@ -9,10 +9,13 @@ from test_timeline import OWNER, _photo, _photo_page, _post, _video
 
 from twitstractormf._internal.scrape import listing
 from twitstractormf._internal.scrape.avatar import avatar_media, banner_media
+from twitstractormf._internal.scrape.report import ScrapeReport
+from twitstractormf._internal.scrape.walker import WalkResult
 from twitstractormf.api import TwitsAPI
 from twitstractormf.auth import load_cookies_dict
 from twitstractormf.client import Twitscraper
-from twitstractormf.rate_limit import RateLimitConfig
+from twitstractormf.models import Profile
+from twitstractormf.rate_limit import RateLimitConfig, RequestPacer
 
 
 def _encoded(user_id: str = OWNER) -> str:
@@ -107,6 +110,58 @@ def test_scrape_posts_reconciles_mixed_carousel_with_one_request_per_source(monk
     assert result.source_stop_reasons == {"photo": "page_budget", "video": "page_budget"}
 
 
+def test_photo_only_discovery_returns_partial_posts_with_explicit_error(monkeypatch):
+    cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
+    monkeypatch.setattr(
+        listing, "discover_timeline_requests",
+        lambda username, jar: {"photo": object()},
+    )
+    calls: list = []
+    _fake_transport(
+        monkeypatch,
+        {"photo": _photo_payload(_post("postA", [_photo("p1", "a.jpg")]))},
+        calls,
+    )
+    result = listing.scrape_posts("demo", cookies=cookies)
+    assert [post.id for post in result.posts] == ["postA"]
+    assert result.report.media == 1
+    assert result.report.api_error == "KeyError"
+    assert result.report.truncated
+    assert result.source_stop_reasons["video"] == "request_or_schema_error"
+
+
+@pytest.mark.parametrize("source", ["photo", "video"])
+def test_single_source_listing_validates_owner_without_requesting_other_source(
+    monkeypatch, source,
+):
+    cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
+    observed: list[str] = []
+
+    def fake_discover(username, jar, *, source):
+        observed.append(source)
+        return {source: object()}
+
+    monkeypatch.setattr(listing, "discover_timeline_requests", fake_discover)
+    payloads = {
+        "photo": _photo_payload(_post("postA", [_photo("p1", "a.jpg")])),
+        "video": _video_payload(_post("postB", [_video("v1")])),
+    }
+    calls: list = []
+    _fake_transport(monkeypatch, {source: payloads[source]}, calls)
+
+    result = listing.scrape_posts("demo", cookies=cookies, source=source)
+    assert observed == [source]
+    assert [call[1] for call in calls if call[0] == "fetch"] == [source]
+    assert result.owner_user_id == OWNER
+    assert len(result.posts) == 1
+    assert result.posts[0].media[0].type == ("image" if source == "photo" else "video")
+    assert result.report.api_error == ""
+    assert result.report.truncated
+    assert result.source_stop_reasons[
+        "video" if source == "photo" else "photo"
+    ] == "not_requested"
+
+
 def test_twits_api_get_posts_records_last_report(monkeypatch):
     cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
     payloads = {
@@ -185,6 +240,48 @@ def test_twitscraper_passes_rate_and_session_config_to_live_posts(monkeypatch):
     assert init["stop_on_restriction"] is True
     assert init["timeout"] == 8.0
     assert isinstance(init["cookies"], type(cookies))
+    assert init["pacer"] is scraper.request_pacer
+
+
+def test_pacer_marks_browser_completion_before_first_timeline_replay(monkeypatch):
+    cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
+    now = [0.0]
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        now[0] += seconds
+
+    pacer = RequestPacer(
+        RateLimitConfig(), clock=lambda: now[0], sleep=sleep,
+    )
+    monkeypatch.setattr(
+        listing, "discover_timeline_requests",
+        lambda username, jar: {"photo": object(), "video": object()},
+    )
+    payloads = {
+        "photo": _photo_payload(_post("postA", [_photo("p1", "a.jpg")])),
+        "video": _video_payload(),
+    }
+
+    class PacedTransport:
+        def __init__(self, **kwargs):
+            assert kwargs["pacer"] is pacer
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def fetch_page(self, source, cursor):
+            pacer.wait()
+            return payloads[source]
+
+    monkeypatch.setattr(listing, "XTimelineTransport", PacedTransport)
+    result = listing.scrape_posts("demo", cookies=cookies, pacer=pacer)
+    assert result.report.pages_fetched == 2
+    assert waits == [4.0, 4.0]
 
 
 def test_posts_validation_fails_before_browser_or_network(monkeypatch):
@@ -340,6 +437,30 @@ def test_get_posts_exposes_verified_owner_user_id(monkeypatch):
     assert scraper.last_owner_user_id == OWNER
 
 
+def test_verified_owner_id_never_leaks_to_another_profile_or_failed_lookup(monkeypatch):
+    api = TwitsAPI(cookies=load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"}))
+    monkeypatch.setattr(
+        "twitstractormf.api.scrape_posts",
+        lambda username, **kwargs: WalkResult([], [], ScrapeReport(), {}, owner_user_id=OWNER),
+    )
+    monkeypatch.setattr(
+        "twitstractormf.api.fetch_profile",
+        lambda username, **kwargs: Profile(username=username),
+    )
+    api.get_posts("demo")
+    assert api.get_profile("demo").user_id == OWNER
+    assert api.get_profile("other").user_id is None
+
+    def fail_new_profile(username, **kwargs):
+        raise ValueError("synthetic discovery failed")
+
+    monkeypatch.setattr("twitstractormf.api.scrape_posts", fail_new_profile)
+    with pytest.raises(ValueError, match="synthetic discovery"):
+        api.get_posts("other")
+    assert api.last_owner_user_id is None
+    assert api.get_profile("demo").user_id is None
+
+
 def test_twitscraper_passes_max_pages_to_live_posts(monkeypatch):
     payloads = {"photo": _photo_payload(_post("postA", [_photo("p1", "a.jpg")])),
                 "video": _video_payload()}
@@ -356,6 +477,22 @@ def test_twitscraper_passes_max_pages_to_live_posts(monkeypatch):
     scraper.get_posts("demo")
     init = next(call[1] for call in calls if call[0] == "init")
     assert init["max_requests"] == 6
+
+
+def test_default_max_pages_uses_max_safe_budget(monkeypatch):
+    payloads = {"photo": _photo_payload(_post("postA", [_photo("p1", "a.jpg")])),
+                "video": _video_payload()}
+    calls: list = []
+    _fake_transport(monkeypatch, payloads, calls)
+    monkeypatch.setattr(
+        listing, "discover_timeline_requests",
+        lambda username, jar: {"photo": object(), "video": object()},
+    )
+    scraper = Twitscraper(cookies={"auth_token": "fixture", "ct0": "csrf"})
+    scraper.get_posts("demo")
+    init = next(call[1] for call in calls if call[0] == "init")
+    # Omitted max_pages defaults to the max safe budget (5 pages/source => 10 requests).
+    assert init["max_requests"] == 10
 
 
 def test_list_posts_returns_posts_without_report(monkeypatch):

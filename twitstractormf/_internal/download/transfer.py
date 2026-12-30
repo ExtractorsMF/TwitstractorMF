@@ -70,6 +70,7 @@ def transfer_media(
     attempts: int = _DEFAULT_ATTEMPTS,
     backoff_base_s: float = _DEFAULT_BACKOFF_S,
     sleep: Callable[[float], None] | None = None,
+    before_retry: Callable[[], None] | None = None,
 ) -> bool:
     """Stream atomically; return False if an existing final file was preserved.
 
@@ -99,6 +100,8 @@ def transfer_media(
         client = httpx.Client(timeout=30.0, trust_env=False)
     try:
         for attempt in range(attempts):
+            if attempt and before_retry is not None:
+                before_retry()
             temporary: Path | None = None
             transient_status = False
             retry_after: float | None = None

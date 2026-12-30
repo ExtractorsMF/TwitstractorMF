@@ -1,0 +1,52 @@
+name: Release artifact check
+
+# Manual and read-only: do not tag, publish, or push without release approval.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to package (v<project.version>)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Check tag and package version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import tomllib
+
+          tag = os.environ["RELEASE_TAG"]
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          init = pathlib.Path("twitstractormf/__init__.py").read_text()
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit("expected a v<major>.<minor>.<patch> tag")
+          if tag != f"v{version}" or f'__version__ = "{version}"' not in init:
+              raise SystemExit("tag, project.version and package __version__ differ")
+          if subprocess.check_output(["git", "rev-parse", tag]).strip() != subprocess.check_output(
+              ["git", "rev-parse", "HEAD"]
+          ).strip():
+              raise SystemExit("tag must point to the checked-out commit")
+          PY
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twitstractormf-dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz

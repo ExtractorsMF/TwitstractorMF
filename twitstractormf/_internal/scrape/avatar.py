@@ -21,6 +21,7 @@ from twitstractormf._backend import (
 from twitstractormf._internal.download.urls import is_valid_media_url
 from twitstractormf._internal.scrape.browser_adapter import _account_restricted, _x_path
 from twitstractormf.models import Media
+from twitstractormf.rate_limit import RequestPacer
 from twitstractormf.safety import SiteRestriction
 
 _IMAGE_EXT = frozenset({"jpg", "jpeg", "png", "webp", "gif"})
@@ -91,14 +92,23 @@ def _banner_candidates_from_html(html: str) -> list[str]:
     return candidates
 
 
-def _verified_banner_content_type(url: str) -> str | None:
+def _verified_banner_content_type(
+    url: str, *, stop_on_restriction: bool = False, pacer: RequestPacer | None = None
+) -> str | None:
+    if pacer is not None:
+        pacer.note_external_activity()
+        pacer.wait()
     try:
-        with httpx.Client(follow_redirects=False, timeout=10.0) as client:
+        with httpx.Client(follow_redirects=False, timeout=10.0, trust_env=False) as client:
             with client.stream(
                 "GET",
                 url,
                 headers={"User-Agent": "Mozilla/5.0"},
             ) as response:
+                if response.status_code in {401, 403, 429}:
+                    if stop_on_restriction:
+                        raise SiteRestriction("X profile media access was restricted")
+                    return None
                 if response.status_code != 200:
                     return None
                 content_type = (
@@ -107,6 +117,9 @@ def _verified_banner_content_type(url: str) -> str | None:
                 return content_type if content_type in _BANNER_MIME else None
     except Exception:
         return None
+    finally:
+        if pacer is not None:
+            pacer.note_external_activity()
 
 
 def banner_media(url: str, username: str, content_type: str) -> Media:
@@ -140,7 +153,8 @@ def _browser_cookies(jar: CookieJar, *, purpose: str = "avatar discovery") -> li
 
 
 def _profile_from_page(
-    page: Any, username: str, *, avatar: bool, banner: bool
+    page: Any, username: str, *, avatar: bool, banner: bool,
+    stop_on_restriction: bool = False, pacer: RequestPacer | None = None,
 ) -> tuple[Media | None, Media | None]:
     """Inspect only the profile's own image anchors after one normal navigation."""
     restricted = False
@@ -154,11 +168,17 @@ def _profile_from_page(
     def on_response(response: Any) -> None:
         nonlocal restricted
         path = _x_path(response.url)
-        if path is not None and _account_restricted(path, response.status):
+        parts = urlsplit(response.url)
+        if (
+            (path is not None and _account_restricted(path, response.status))
+            or (
+                parts.scheme == "https" and parts.hostname == "pbs.twimg.com"
+                and response.status in {401, 403, 429}
+            )
+        ):
             restricted = True
             page.close()
             return
-        parts = urlsplit(response.url)
         if (
             banner and parts.scheme == "https" and parts.hostname == "pbs.twimg.com"
             and parts.path.startswith("/profile_banners/") and response.status == 200
@@ -307,8 +327,13 @@ def _profile_from_page(
                 selected = candidates[0]
                 banner_result = banner_media(selected, username, banner_mimes[selected])
             else:
-                for candidate in _banner_candidates_from_html(page.content()):
-                    content_type = _verified_banner_content_type(candidate)
+                for candidate in _banner_candidates_from_html(page.content())[:2]:
+                    if pacer is None and not stop_on_restriction:
+                        content_type = _verified_banner_content_type(candidate)
+                    else:
+                        content_type = _verified_banner_content_type(
+                            candidate, stop_on_restriction=stop_on_restriction, pacer=pacer
+                        )
                     if content_type is None:
                         continue
                     try:
@@ -335,7 +360,8 @@ def _profile_from_page(
 
 
 def discover_profile(
-    username: str, jar: CookieJar, *, avatar: bool = True, banner: bool = True
+    username: str, jar: CookieJar, *, avatar: bool = True, banner: bool = True,
+    stop_on_restriction: bool = False, pacer: RequestPacer | None = None,
 ) -> tuple[Media | None, Media | None]:
     """Visit once for the selected profile images; never persist the context."""
     if not avatar and not banner:
@@ -347,7 +373,8 @@ def discover_profile(
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise ValueError(
-            "avatar discovery requires the optional extra: uv sync --extra avatar"
+            "profile discovery requires Playwright; install project dependencies "
+            "(for example: uv sync)"
         ) from exc
     try:
         with sync_playwright() as playwright:
@@ -365,7 +392,10 @@ def discover_profile(
                 )
                 context.add_cookies(cast(Any, cookies))
                 page = context.new_page()
-                return _profile_from_page(page, username, avatar=avatar, banner=banner)
+                return _profile_from_page(
+                    page, username, avatar=avatar, banner=banner,
+                    stop_on_restriction=stop_on_restriction, pacer=pacer,
+                )
             finally:
                 browser.close()
     except (SiteRestriction, ValueError):

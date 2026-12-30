@@ -69,8 +69,10 @@ def test_two_valid_sources_required_and_no_sensitive_fields_in_repr():
     assert "synthetic-secret" not in repr(photo)
     assert "never-keep-this-header" not in repr(photo)
     assert discovery.observe(photo)
+    assert discovery.photo_timeline_empty
     with pytest.raises(DiscoveryIncomplete, match="both"):
         discovery.complete()
+    assert set(discovery.complete(allow_photo_only=True)) == {"photo"}
     assert discovery.observe(_event("video"))
     specs = discovery.complete()
     assert set(specs) == {"photo", "video"}
@@ -154,6 +156,8 @@ def test_restriction_aborts_and_discards_all_metadata(status, mime, body):
         discovery.observe(_event("video", status=status, content_type=mime, body=body))
     with pytest.raises(SiteRestriction):
         discovery.complete()
+    with pytest.raises(SiteRestriction):
+        discovery.complete(allow_photo_only=True)
     with pytest.raises(SiteRestriction):
         discovery.observe(_event("photo"))
 

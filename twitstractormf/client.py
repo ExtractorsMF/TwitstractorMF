@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from twitstractormf._backend import CurlClient, validate_impersonate_target
+from twitstractormf._internal.parsing.timeline import TimelineSource
 from twitstractormf.api import ScrapeReport, TwitsAPI
 from twitstractormf.auth import load_cookies_dict, load_netscape_cookies
 from twitstractormf.downloader import (
@@ -17,7 +18,7 @@ from twitstractormf.downloader import (
     download_media,
 )
 from twitstractormf.models import Media, Post, Profile
-from twitstractormf.rate_limit import BatchCooldownLimiter, RateLimitConfig
+from twitstractormf.rate_limit import BatchCooldownLimiter, RateLimitConfig, RequestPacer
 
 
 class Twitscraper:
@@ -33,7 +34,7 @@ class Twitscraper:
         rps: float = 0.25,
         archive: bool = False,
         stop_on_restriction: bool = False,
-        max_pages_per_source: int = 1,
+        max_pages_per_source: int = 5,
     ) -> None:
         if impersonate is not None:
             validate_impersonate_target(impersonate)
@@ -52,20 +53,24 @@ class Twitscraper:
         self.archive = archive
         self.download_limiter = BatchCooldownLimiter(
             cooldown_ms=cooldown_ms,
+            rps=rps,
             batch_size=100,
             batch_cooldown_ms=cooldown_after_100_ms,
             enabled=rate_limit,
         )
+        config = RateLimitConfig(
+            cooldown_ms=cooldown_ms,
+            cooldown_after_100_ms=cooldown_after_100_ms,
+            rps=rps,
+            enabled=rate_limit,
+        )
+        self.request_pacer = RequestPacer(config)
         self.api = TwitsAPI(
             stop_on_restriction=stop_on_restriction,
             cookies=self.cookies if isinstance(self.cookies, CookieJar) else None,
             timeout=timeout,
-            rate_limit=RateLimitConfig(
-                cooldown_ms=cooldown_ms,
-                cooldown_after_100_ms=cooldown_after_100_ms,
-                rps=rps,
-                enabled=rate_limit,
-            ),
+            rate_limit=config,
+            pacer=self.request_pacer,
             max_pages_per_source=max_pages_per_source,
             impersonate=impersonate,
         )
@@ -85,17 +90,21 @@ class Twitscraper:
             username, include_avatar=include_avatar, include_banner=include_banner
         )
 
-    def get_posts(self, username: str, *, limit: int | None = None) -> list[Post]:
+    def get_posts(
+        self, username: str, *, limit: int | None = None,
+        source: TimelineSource | None = None,
+    ) -> list[Post]:
         if not isinstance(self.cookies, CookieJar):
             raise ValueError(
                 "an authorized X session is required for timeline discovery"
             )
-        return self.api.get_posts(username, limit=limit)
+        return self.api.get_posts(username, limit=limit, source=source)
 
     def download(self, media: Media, dest: str | Path, **kwargs: Any) -> DownloadOutcome:
         kwargs.setdefault("archive", self.archive)
         kwargs.setdefault("stop_on_restriction", self.api.stop_on_restriction)
         kwargs.setdefault("limiter", self.download_limiter)
+        kwargs.setdefault("pacer", self.request_pacer)
         kwargs.setdefault("rate_limit", self.rate_limit)
         if "client" in kwargs:
             return download_media(media, dest, **kwargs)
