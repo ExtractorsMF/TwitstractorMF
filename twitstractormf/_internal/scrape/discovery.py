@@ -113,7 +113,7 @@ class PassiveTimelineDiscovery:
         if existing is not None:
             if (
                 existing.endpoint != spec.endpoint
-                or existing.query(None) != spec.query(None)
+                or existing.metadata_key() != spec.metadata_key()
                 or existing.headers != spec.headers
             ):
                 self._invalidate()

@@ -118,6 +118,24 @@ def test_author_reply_repost_quote_and_duplicate_rules():
     assert page.excluded == 3
 
 
+def test_unavailable_video_is_reported_not_downloaded():
+    tweet = _post("postA", [_video("v1")])
+    tweet["media_entities2"][0]["ext_media_availability"] = {"status": "Unavailable"}
+    raw = {
+        "data": {"user_result_by_screen_name": {"result": {
+            "profile_user_video_timeline": {"timeline": {"instructions": [{
+                "entries": [{"content": {"itemContent": {"tweet_results": {"result": tweet}}}}]
+            }]}}
+        }}}
+    }
+    page = parse_timeline_page(raw, username="demo", owner_user_id=OWNER, source="video")
+    assert len(page.posts) == 1
+    assert page.posts[0].media == []
+    assert len(page.unresolved) == 1
+    assert page.unresolved[0].reason == "media_unavailable"
+    assert page.unresolved[0].media_id == "v1"
+
+
 def test_video_timeline_mp4_variant_and_repeated_cursor():
     raw = {
         "data": {"user_result_by_screen_name": {"result": {

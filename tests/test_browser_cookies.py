@@ -104,6 +104,31 @@ def test_other_browser_optional_loader_filters_unrelated_domains(monkeypatch):
         load_from_browser("unknown")
 
 
+def test_other_browser_merges_twitter_session_for_x_api(monkeypatch):
+    x_jar = load_cookies_dict({"ct0": "synthetic-csrf"})
+    twitter_jar = load_cookies_dict({"auth_token": "synthetic-auth"})
+    twitter_cookie = next(iter(twitter_jar))
+    twitter_cookie.domain = ".twitter.com"
+    seen_domains: list[str] = []
+
+    def loader(*, domain_name: str):
+        seen_domains.append(domain_name)
+        return x_jar if domain_name == "x.com" else twitter_jar
+
+    monkeypatch.setitem(
+        sys.modules, "browser_cookie3",
+        SimpleNamespace(firefox=loader),
+    )
+    imported = load_from_browser("firefox")
+    assert sorted(seen_domains) == ["twitter.com", "x.com"]
+    x_cookies = {
+        cookie.name: cookie.value
+        for cookie in imported
+        if cookie.domain.lstrip(".").lower() == "x.com"
+    }
+    assert x_cookies == {"auth_token": "synthetic-auth", "ct0": "synthetic-csrf"}
+
+
 def test_browser_without_signed_in_session_is_rejected(monkeypatch):
     monkeypatch.setattr(
         "twitstractormf.auth.load_librewolf",

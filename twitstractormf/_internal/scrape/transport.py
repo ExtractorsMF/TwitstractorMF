@@ -19,11 +19,17 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx
 
+from twitstractormf._backend import CurlClient, build_client
 from twitstractormf._internal.parsing.timeline import TimelineSource
 from twitstractormf.rate_limit import RateLimitConfig, RequestPacer
 from twitstractormf.safety import SiteRestriction
 
-_PATH = re.compile(r"/i/api/graphql/[A-Za-z0-9_-]+/(UserPhotoTimeline|UserVideoTimeline)\Z")
+_PATH_X = re.compile(
+    r"/i/api/graphql/[A-Za-z0-9_-]+/(UserPhotoTimeline|UserVideoTimeline)\Z"
+)
+_PATH_API = re.compile(
+    r"/graphql/[A-Za-z0-9_-]+/(UserPhotoTimeline|UserVideoTimeline)\Z"
+)
 _QUERY_KEYS = frozenset({"variables", "features", "fieldToggles"})
 _HEADER_KEYS = frozenset(
     {"authorization", "accept", "user-agent", "x-twitter-active-user", "x-twitter-auth-type"}
@@ -42,14 +48,19 @@ def _check_origin(url: str, source: TimelineSource) -> tuple[str, dict[str, str]
     except ValueError as exc:
         raise XRequestError("invalid X timeline endpoint") from exc
     name = "UserPhotoTimeline" if source == "photo" else "UserVideoTimeline"
+    host = (parts.hostname or "").lower()
+    valid_path = (
+        host == "x.com" and _PATH_X.fullmatch(parts.path)
+    ) or (
+        host == "api.x.com" and _PATH_API.fullmatch(parts.path)
+    )
     if (
         parts.scheme != "https"
-        or parts.hostname not in {"x.com", "api.x.com"}
+        or not valid_path
         or port not in {None, 443}
         or parts.username
         or parts.password
         or parts.fragment
-        or not _PATH.fullmatch(parts.path)
         or not parts.path.endswith("/" + name)
     ):
         raise XRequestError("invalid X timeline endpoint")
@@ -114,13 +125,28 @@ class TimelineRequest:
             raise XRequestError("invalid X timeline headers")
         return cls(source, username, endpoint, params, selected)
 
-    def query(self, cursor: str | None) -> dict[str, str]:
+    def metadata_key(self) -> dict[str, str]:
+        """Query parameters without a cursor, for source identity comparison."""
         variables = json.loads(self.params["variables"])
         variables.pop("cursor", None)
-        if cursor is not None:
-            if not isinstance(cursor, str) or not cursor or len(cursor) > 4096:
-                raise XRequestError("invalid X timeline cursor")
-            variables["cursor"] = cursor
+        return {
+            **self.params,
+            "variables": json.dumps(variables, separators=(",", ":")),
+        }
+
+    def query(self, cursor: str | None) -> dict[str, str]:
+        variables = json.loads(self.params["variables"])
+        if cursor is None:
+            # X's photo timeline can require the initial opaque cursor that the
+            # web client sent on its first page; dropping it yields an empty
+            # terminated timeline. Preserve the observed variables unchanged.
+            return {
+                **self.params,
+                "variables": json.dumps(variables, separators=(",", ":")),
+            }
+        if not isinstance(cursor, str) or not cursor or len(cursor) > 4096:
+            raise XRequestError("invalid X timeline cursor")
+        variables["cursor"] = cursor
         return {**self.params, "variables": json.dumps(variables, separators=(",", ":"))}
 
 
@@ -132,7 +158,8 @@ class XTimelineTransport:
         *,
         cookies: CookieJar,
         requests: dict[TimelineSource, TimelineRequest],
-        client: httpx.Client | None = None,
+        client: httpx.Client | CurlClient | None = None,
+        impersonate: str | None = None,
         timeout: float = 15.0,
         stop_on_restriction: bool = False,
         rate_limit: RateLimitConfig | None = None,
@@ -167,8 +194,11 @@ class XTimelineTransport:
         self.requests = requests
         self.stop_on_restriction = stop_on_restriction
         self._owned = client is None
-        self._client = client if client is not None else httpx.Client(
-            cookies=cookies, timeout=timeout, trust_env=False
+        self._client = client if client is not None else build_client(
+            impersonate=impersonate,
+            cookies=cookies,
+            timeout=timeout,
+            total_timeout=max(120.0, timeout * 4),
         )
         self._pacer = RequestPacer(rate_limit or RateLimitConfig(), clock=clock, sleep=sleep)
         self._max_requests = max_requests
@@ -223,7 +253,7 @@ class XTimelineTransport:
                     chunks.extend(chunk)
                     if len(chunks) > _MAX_JSON_BYTES:
                         raise XRequestError("X timeline response is too large")
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, OSError) as exc:
             raise XRequestError("X timeline network request failed") from exc
         try:
             payload = json.loads(chunks)

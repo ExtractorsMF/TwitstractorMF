@@ -25,6 +25,7 @@ class WalkResult:
     unresolved: list[UnresolvedMedia]
     report: ScrapeReport
     source_stop_reasons: dict[str, str]
+    owner_user_id: str = ""
 
 
 def walk_timelines(
@@ -112,4 +113,6 @@ def walk_timelines(
         report.stop_reason = "unresolved media"
     else:
         report.stop_reason = "timeline coverage not verified"
-    return WalkResult(merged.posts, merged.unresolved, report, stops)
+    return WalkResult(
+        merged.posts, merged.unresolved, report, stops, owner_user_id=owner_user_id
+    )

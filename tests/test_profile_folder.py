@@ -40,7 +40,11 @@ def _post() -> Media:
 def test_profile_assets_go_to_profile_unless_already_there(media: Media):
     assert _split_subfolder(media, Path("/dl")) == "profile"
     assert _split_subfolder(media, Path("/dl/profile")) is None
-    assert _split_subfolder(_post(), Path("/dl")) is None
+    assert _split_subfolder(_post(), Path("/dl")) == "photos"
+    assert _split_subfolder(_post(), Path("/dl/photos")) is None
+    video = _post().model_copy(update={"type": "video", "ext": "mp4"})
+    assert _split_subfolder(video, Path("/dl")) == "videos"
+    assert _split_subfolder(video, Path("/dl/videos")) is None
 
 
 def test_plain_dest_downloads_avatar_and_banner_into_profile(tmp_path: Path):
@@ -71,7 +75,7 @@ def test_facade_profile_downloads_use_profile_folder(monkeypatch, tmp_path: Path
     from twitstractormf.client import Twitscraper
 
     monkeypatch.setattr(
-        "twitstractormf.client.discover_profile",
+        "twitstractormf._internal.scrape.listing.discover_profile",
         lambda username, jar, *, avatar, banner: (
             avatar_media(AVATAR, username) if avatar else None,
             banner_media(BANNER, username, "image/jpeg") if banner else None,

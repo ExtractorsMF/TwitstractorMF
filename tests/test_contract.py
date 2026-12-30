@@ -1,7 +1,8 @@
-"""First-stage CLI and import contract. Live extraction is intentionally unavailable."""
+"""CLI and import contract; tests use synthetic payloads and never touch X."""
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from twitstractormf import Media, Post, Profile, Twitscraper, __version__
@@ -54,8 +55,6 @@ def test_selection_precedence_and_target_validation():
     )
     assert parse_target("https://x.com/demo/media") == "demo"
     assert parse_target("@demo") == "demo"
-    import pytest
-
     with pytest.raises(ValueError):
         parse_target("https://x.com.evil.test/demo")
     with pytest.raises(ValueError):
@@ -68,13 +67,37 @@ def test_selection_precedence_and_target_validation():
         select_content(None, None, profile=True, profile_pic_only=True)
 
 
-def test_unfinished_cli_fails_before_writing_or_reporting_urls(tmp_path: Path):
-    result = CliRunner().invoke(
-        app, ["--dest", str(tmp_path / "dl"), "--get-urls", "@demo"]
+def test_posts_get_urls_is_a_dry_run_and_creates_no_destination(monkeypatch, tmp_path: Path):
+    from twitstractormf.api import ScrapeReport
+    from twitstractormf.client import Twitscraper
+
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text(".x.com\tTRUE\t/\tTRUE\t0\tauth_token\tsynthetic\n")
+    post = Post(
+        id="postA", permalink="https://x.com/demo/status/postA", username="demo",
+        media=[Media(
+            id="postA", post_id="postA", index=1, type="image",
+            url="https://pbs.twimg.com/media/a.jpg", ext="jpg",
+        )],
     )
-    assert result.exit_code == 1
-    assert result.stdout == ""
-    assert "not available yet" in result.stderr
+
+    def fake_get_posts(self, username, *, limit=None):
+        self.api.last_report = ScrapeReport(posts=1, media=1)
+        return [post]
+
+    monkeypatch.setattr(Twitscraper, "get_posts", fake_get_posts)
+    monkeypatch.setattr(
+        Twitscraper, "download", lambda *args, **kwargs: pytest.fail("download attempted")
+    )
+    result = CliRunner().invoke(
+        app, [
+            "--cookies", str(cookies), "--include", "posts", "--get-urls",
+            "--directory-template", "{username}", "--dest", str(tmp_path / "dl"), "@demo",
+        ]
+    )
+    assert result.exit_code == 0
+    assert result.stdout.strip() == "https://pbs.twimg.com/media/a.jpg"
+    assert "summary —" in result.stderr
     assert not (tmp_path / "dl").exists()
 
 

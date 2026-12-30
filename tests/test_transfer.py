@@ -111,7 +111,8 @@ def test_restriction_stops_without_fallback_or_retry(tmp_path: Path):
 
 
 def test_partial_stream_is_removed_and_existing_final_preserved(tmp_path: Path):
-    output = tmp_path / "post_1.jpg"
+    output = tmp_path / "photos" / "post_1.jpg"
+    output.parent.mkdir()
     output.write_bytes(b"previous")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -124,7 +125,7 @@ def test_partial_stream_is_removed_and_existing_final_preserved(tmp_path: Path):
         result = download_media(_media(), tmp_path, overwrite=True, client=client)
     assert result.status is DownloadStatus.BLOCKED
     assert output.read_bytes() == b"previous"
-    assert list(tmp_path.iterdir()) == [output]
+    assert list((tmp_path / "photos").iterdir()) == [output]
 
 
 def test_size_limit_removes_temp_file(tmp_path: Path):
@@ -137,6 +138,181 @@ def test_size_limit_removes_temp_file(tmp_path: Path):
         result = download_media(_media(), tmp_path, client=client, max_bytes=3)
     assert result.status is DownloadStatus.BLOCKED
     assert list(tmp_path.iterdir()) == []
+
+
+def test_download_media_paces_only_actual_writes(tmp_path: Path):
+    class RecordingLimiter:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def wait(self) -> None:
+            self.calls.append("wait")
+
+        def increment(self) -> None:
+            self.calls.append("increment")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "image/jpeg"}, content=b"photo"
+        )
+
+    limiter = RecordingLimiter()
+    with _client(handler) as client:
+        assert download_media(
+            _media(), tmp_path, client=client, limiter=limiter  # type: ignore[arg-type]
+        ).status is DownloadStatus.DOWNLOADED
+        assert download_media(
+            _media(), tmp_path, client=client, limiter=limiter  # type: ignore[arg-type]
+        ).status is DownloadStatus.ADOPTED
+        assert download_media(
+            _media(url="https://pbs.twimg.com.evil.test/a.jpg"), tmp_path,
+            client=client, limiter=limiter,  # type: ignore[arg-type]
+        ).status is DownloadStatus.BLOCKED
+        assert download_media(
+            _media(), tmp_path, client=client, limiter=limiter,  # type: ignore[arg-type]
+            rate_limit=False, overwrite=True,
+        ).status is DownloadStatus.DOWNLOADED
+    assert limiter.calls == ["wait", "increment", "increment"]
+
+
+def test_transient_5xx_retries_with_bounded_backoff(tmp_path: Path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(
+        "twitstractormf._internal.download.transfer.random.uniform",
+        lambda _low, _high: 1.0,
+    )
+    calls: list[int] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(503)
+        return httpx.Response(
+            200, headers={"content-type": "image/jpeg"}, content=b"photo"
+        )
+
+    with _client(handler) as client:
+        outcome = download_media(
+            _media(), tmp_path, client=client, limiter=_NoopLimiter()
+        )
+    assert outcome.status is DownloadStatus.DOWNLOADED
+    assert outcome.path is not None and outcome.path.read_bytes() == b"photo"
+    assert len(calls) == 2
+    assert sleeps == [1.0]
+
+
+class _NoopLimiter:
+    enabled = False
+
+    def wait(self) -> None:
+        pass
+
+    def increment(self) -> None:
+        pass
+
+
+def test_transient_503_respects_retry_after(tmp_path: Path):
+    monkeypatch_sleeps: list[float] = []
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(503, headers={"retry-after": "7"})
+        return httpx.Response(
+            200, headers={"content-type": "image/jpeg"}, content=b"photo"
+        )
+
+    from twitstractormf._internal.download.transfer import transfer_media
+
+    out = tmp_path / "photos" / "post_1.jpg"
+    with _client(handler) as client:
+        written = transfer_media(
+            _media(), out, client=client, sleep=monkeypatch_sleeps.append
+        )
+    assert written is True
+    assert len(calls) == 2
+    assert monkeypatch_sleeps == [7.0]
+    assert out.read_bytes() == b"photo"
+
+
+def test_network_transient_errors_retry_then_succeed(tmp_path: Path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(
+        "twitstractormf._internal.download.transfer.random.uniform",
+        lambda _low, _high: 1.0,
+    )
+    attempts: list[int] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise httpx.ConnectError("synthetic transient failure", request=request)
+        return httpx.Response(
+            200, headers={"content-type": "image/jpeg"}, content=b"photo"
+        )
+
+    with _client(handler) as client:
+        outcome = download_media(
+            _media(), tmp_path, client=client, limiter=_NoopLimiter()
+        )
+    assert outcome.status is DownloadStatus.DOWNLOADED
+    assert len(attempts) == 3
+    assert sleeps == [1.0, 2.0]
+    assert list((tmp_path / "photos").glob("*.part")) == []
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429])
+def test_permanent_and_restricted_statuses_never_retry(
+    tmp_path: Path, status: int, monkeypatch
+):
+    import time
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(status)
+
+    with _client(handler) as client:
+        outcome = download_media(
+            _media(), tmp_path, client=client, limiter=_NoopLimiter()
+        )
+    assert outcome.status is DownloadStatus.BLOCKED
+    assert len(calls) == 1
+    assert sleeps == []
+    assert not (tmp_path / "photos").exists()
+
+
+def test_exhausted_transient_retries_leave_no_partial_file(tmp_path: Path, monkeypatch):
+    import time
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(503)
+
+    with _client(handler) as client:
+        outcome = download_media(
+            _media(), tmp_path, client=client, limiter=_NoopLimiter()
+        )
+    assert outcome.status is DownloadStatus.BLOCKED
+    assert len(calls) == 3
+    assert len(sleeps) == 2
+    assert not (tmp_path / "photos").exists()
 
 
 def test_invalid_media_cannot_adopt_existing_file(tmp_path: Path):
@@ -160,7 +336,8 @@ def test_video_mp4_and_symlink_or_template_escape(tmp_path: Path):
         ).status is DownloadStatus.BLOCKED
         other = tmp_path / "other"
         other.write_bytes(b"outside")
-        (tmp_path / "post_1.jpg").symlink_to(other)
+        (tmp_path / "photos").mkdir()
+        (tmp_path / "photos" / "post_1.jpg").symlink_to(other)
         assert download_media(_media(), tmp_path, client=client).status is (
             DownloadStatus.BLOCKED
         )

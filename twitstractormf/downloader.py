@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 
+from twitstractormf._backend import CurlClient, build_client
 from twitstractormf._internal.download.paths import CONTENT_DIRS as CONTENT_DIRS
 from twitstractormf._internal.download.paths import _split_subfolder as _split_subfolder
 from twitstractormf._internal.download.transfer import (
@@ -18,7 +19,14 @@ from twitstractormf._internal.download.transfer import (
 from twitstractormf._internal.download.urls import is_valid_media_url as is_valid_media_url
 from twitstractormf.archive import ArchiveError, DownloadLedger, ledger_path_for
 from twitstractormf.models import Media
+from twitstractormf.rate_limit import BatchCooldownLimiter
 from twitstractormf.safety import SiteRestriction
+
+# Default pacing mirrors the CLI defaults; Twitscraper injects its own limiter
+# so listing and downloads share the user's configured cooldown values.
+_default_download_limiter = BatchCooldownLimiter(
+    cooldown_ms=3000, batch_size=100, batch_cooldown_ms=120000, enabled=True
+)
 
 
 class DownloadStatus(Enum):
@@ -39,7 +47,8 @@ def download_media(
     media: Media,
     dest: str | Path,
     *,
-    client: httpx.Client | None = None,
+    client: httpx.Client | CurlClient | None = None,
+    impersonate: str | None = None,
     template: str | None = None,
     username: str | None = None,
     date_iso: str | None = None,
@@ -50,11 +59,14 @@ def download_media(
     max_bytes: int = 512 * 1024 * 1024,
     archive: bool = False,
     archive_root: str | Path | None = None,
+    limiter: BatchCooldownLimiter | None = None,
+    rate_limit: bool = True,
 ) -> DownloadOutcome:
     """Download one resolved item; never retry restricted URLs or follow redirects.
 
     ``dest`` is a directory, not an output filename. When no client is supplied,
-    a short-lived httpx client is opened and closed by the transfer layer.
+    a short-lived client is opened for this transfer using the requested
+    backend (httpx by default, curl_cffi when ``impersonate`` is set).
     """
     try:
         _check_media(media)
@@ -91,6 +103,16 @@ def download_media(
         return DownloadOutcome(
             out, DownloadStatus.ADOPTED if adopt_existing else DownloadStatus.SKIPPED
         )
+    use_limiter = limiter if limiter is not None else _default_download_limiter
+    if rate_limit and use_limiter.enabled:
+        use_limiter.wait()
+    owned_client = client is None
+    if client is None:
+        client = build_client(
+            impersonate=impersonate,
+            timeout=30.0,
+            total_timeout=900.0,
+        )
     try:
         written = transfer_media(
             media, out, client=client, stop_on_restriction=stop_on_restriction,
@@ -102,6 +124,11 @@ def download_media(
         return DownloadOutcome(None, DownloadStatus.BLOCKED)
     except (httpx.HTTPError, OSError):
         return DownloadOutcome(None, DownloadStatus.FAILED)
+    finally:
+        if owned_client:
+            client.close()
+    if written:
+        use_limiter.increment()
     if ledger is not None and written:
         try:
             ledger.record(media.post_id, media.index, out)

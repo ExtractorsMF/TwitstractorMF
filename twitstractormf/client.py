@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from twitstractormf._internal.scrape.avatar import discover_profile
+from twitstractormf._backend import CurlClient, validate_impersonate_target
 from twitstractormf.api import ScrapeReport, TwitsAPI
 from twitstractormf.auth import load_cookies_dict, load_netscape_cookies
 from twitstractormf.downloader import (
@@ -17,6 +17,7 @@ from twitstractormf.downloader import (
     download_media,
 )
 from twitstractormf.models import Media, Post, Profile
+from twitstractormf.rate_limit import BatchCooldownLimiter, RateLimitConfig
 
 
 class Twitscraper:
@@ -32,7 +33,10 @@ class Twitscraper:
         rps: float = 0.25,
         archive: bool = False,
         stop_on_restriction: bool = False,
+        max_pages_per_source: int = 1,
     ) -> None:
+        if impersonate is not None:
+            validate_impersonate_target(impersonate)
         if isinstance(cookies, (str, Path)):
             self.cookies: Any = load_netscape_cookies(cookies)
         elif isinstance(cookies, dict):
@@ -46,41 +50,69 @@ class Twitscraper:
         self.cooldown_after_100_ms = cooldown_after_100_ms
         self.rps = rps
         self.archive = archive
-        self.api = TwitsAPI(stop_on_restriction=stop_on_restriction)
+        self.download_limiter = BatchCooldownLimiter(
+            cooldown_ms=cooldown_ms,
+            batch_size=100,
+            batch_cooldown_ms=cooldown_after_100_ms,
+            enabled=rate_limit,
+        )
+        self.api = TwitsAPI(
+            stop_on_restriction=stop_on_restriction,
+            cookies=self.cookies if isinstance(self.cookies, CookieJar) else None,
+            timeout=timeout,
+            rate_limit=RateLimitConfig(
+                cooldown_ms=cooldown_ms,
+                cooldown_after_100_ms=cooldown_after_100_ms,
+                rps=rps,
+                enabled=rate_limit,
+            ),
+            max_pages_per_source=max_pages_per_source,
+            impersonate=impersonate,
+        )
 
     @property
     def last_report(self) -> ScrapeReport:
         return self.api.last_report
 
+    @property
+    def last_owner_user_id(self) -> str | None:
+        return self.api.last_owner_user_id
+
     def get_profile(
         self, username: str, *, include_avatar: bool = True, include_banner: bool = True
     ) -> Profile:
-        if not isinstance(self.cookies, CookieJar):
-            raise ValueError("an authorized X session is required for profile discovery")
-        avatar, banner = discover_profile(
-            username, self.cookies, avatar=include_avatar, banner=include_banner
-        )
-        self.api.last_report = ScrapeReport(
-            profile_pic=avatar is not None, banner=banner is not None
-        )
-        return Profile(
-            username=username,
-            profile_pic_url=avatar.url if avatar else None,
-            profile_pic_media=avatar,
-            banner_url=banner.url if banner else None,
-            banner_media=banner,
+        return self.api.get_profile(
+            username, include_avatar=include_avatar, include_banner=include_banner
         )
 
     def get_posts(self, username: str, *, limit: int | None = None) -> list[Post]:
+        if not isinstance(self.cookies, CookieJar):
+            raise ValueError(
+                "an authorized X session is required for timeline discovery"
+            )
         return self.api.get_posts(username, limit=limit)
 
     def download(self, media: Media, dest: str | Path, **kwargs: Any) -> DownloadOutcome:
         kwargs.setdefault("archive", self.archive)
         kwargs.setdefault("stop_on_restriction", self.api.stop_on_restriction)
+        kwargs.setdefault("limiter", self.download_limiter)
+        kwargs.setdefault("rate_limit", self.rate_limit)
         if "client" in kwargs:
             return download_media(media, dest, **kwargs)
-        with httpx.Client(cookies=self.cookies, timeout=self.timeout, trust_env=False) as client:
+        # CDN assets need no X session cookies; never hand them to the CDN
+        # regardless of backend cookie-domain behavior.
+        if self.impersonate is not None:
+            client: httpx.Client | CurlClient = CurlClient(
+                impersonate=self.impersonate,
+                connect_timeout=self.timeout,
+                total_timeout=900.0,
+            )
+        else:
+            client = httpx.Client(timeout=self.timeout, trust_env=False)
+        try:
             return download_media(media, dest, client=client, **kwargs)
+        finally:
+            client.close()
 
     def download_many(
         self, medias: list[Media], dest: str | Path, **kwargs: Any

@@ -1,4 +1,4 @@
-"""Typer entry point; only explicit profile-image selections are live."""
+"""Typer entry point for profile media and bounded post extraction."""
 
 from __future__ import annotations
 
@@ -7,10 +7,12 @@ from pathlib import Path
 import typer
 
 from twitstractormf import __version__
-from twitstractormf._backend import known_impersonate_targets
+from twitstractormf._backend import validate_impersonate_target
 from twitstractormf._internal.command.output import err_console
 from twitstractormf._internal.command.run import RunOptions, execute_scrape
 from twitstractormf._internal.command.selection import parse_target, select_content
+from twitstractormf._internal.scrape.discovery import DiscoveryIncomplete
+from twitstractormf._internal.scrape.transport import XRequestError
 from twitstractormf.auth import SUPPORTED_BROWSERS
 from twitstractormf.safety import SiteRestriction
 
@@ -36,6 +38,9 @@ def main(
     ),
     dest: Path = typer.Option(Path("./dl"), "--dest", "-d", help="Output directory"),
     limit: int | None = typer.Option(None, "--limit", "-l", help="Maximum posts"),
+    max_pages: int = typer.Option(
+        1, "--max-pages", help="Maximum timeline pages per source (photo/video), 1-5"
+    ),
     include: list[str] | None = typer.Option(
         None, "--include", "-i", help="posts, profile (both), avatar, banner (repeatable)"
     ),
@@ -60,27 +65,27 @@ def main(
     stop_on_restriction: bool = typer.Option(False, "--stop-on-restriction"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
-    """Download selected profile images, or reject unfinished post scopes."""
+    """Download selected posts and profile images from an X account."""
     try:
         username = parse_target(target)
-        if impersonate:
-            valid = known_impersonate_targets()
-            if impersonate not in valid:
-                raise ValueError(
-                    "unknown --impersonate target; install the antibot extra "
-                    "and choose a supported curl_cffi target"
-                )
+        if impersonate is not None:
+            validate_impersonate_target(impersonate)
         selected, warn = select_content(
             include, exclude, profile_pic_only=profile_pic_only, profile=profile
         )
         if cookies is not None and cookies_from_browser:
             raise ValueError("choose either --cookies or --cookies-from-browser")
         if cookies_from_browser and cookies_from_browser.lower() not in SUPPORTED_BROWSERS:
-            raise ValueError("unsupported --cookies-from-browser source")
+            raise ValueError(
+                "unsupported --cookies-from-browser source; use one of: "
+                + ", ".join(sorted(SUPPORTED_BROWSERS))
+            )
         if cookies is not None and not cookies.is_file():
             raise ValueError("--cookies must name an existing Netscape cookies file")
         if limit is not None and limit < 1:
             raise ValueError("--limit must be positive")
+        if not 1 <= max_pages <= 5:
+            raise ValueError("--max-pages must be between 1 and 5")
         if cooldown < 0 or batch_cooldown < 0 or rps <= 0:
             raise ValueError("cooldown must be nonnegative and --rps must be positive")
         if warn:
@@ -96,6 +101,7 @@ def main(
                 cookies_from_browser=cookies_from_browser.lower() if cookies_from_browser else None,
                 dest=dest,
                 limit=limit,
+                max_pages=max_pages,
                 photos_only=photos_only,
                 videos_only=videos_only,
                 filename_template=filename_template,
@@ -113,7 +119,7 @@ def main(
                 verbose=verbose,
             )
         )
-    except (ValueError, NotImplementedError) as exc:
+    except (ValueError, NotImplementedError, XRequestError, DiscoveryIncomplete) as exc:
         err_console.print(f"error — {exc}", soft_wrap=True)
         raise typer.Exit(1) from exc
     except SiteRestriction:

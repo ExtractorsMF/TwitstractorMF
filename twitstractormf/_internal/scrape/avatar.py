@@ -11,6 +11,13 @@ from http.cookiejar import CookieJar
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+import httpx
+
+from twitstractormf._backend import (
+    chromium_executable_path,
+    chromium_launch_args,
+    to_playwright_cookies,
+)
 from twitstractormf._internal.download.urls import is_valid_media_url
 from twitstractormf._internal.scrape.browser_adapter import _account_restricted, _x_path
 from twitstractormf.models import Media
@@ -48,6 +55,13 @@ def avatar_media(url: str, username: str) -> Media:
     )
 
 
+_BANNER_URL_RE = re.compile(
+    r"https://pbs\.twimg\.com/profile_banners/"
+    r"(?P<uid>[0-9]{1,20})/(?P<ver>[0-9]{1,20})/"
+    r"(?P<size>[0-9]{1,4}x[0-9]{1,4})"
+)
+
+
 def _banner_path(url: str) -> tuple[str, str]:
     if not is_valid_media_url(url):
         raise ValueError("X profile banner URL could not be verified")
@@ -63,6 +77,38 @@ def _banner_path(url: str) -> tuple[str, str]:
     return segments[2], segments[3]
 
 
+def _banner_candidates_from_html(html: str) -> list[str]:
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for match in _BANNER_URL_RE.finditer(html):
+        uid = match.group("uid")
+        ver = match.group("ver")
+        url = f"https://pbs.twimg.com/profile_banners/{uid}/{ver}/1500x500"
+        if url in seen:
+            continue
+        seen.add(url)
+        candidates.append(url)
+    return candidates
+
+
+def _verified_banner_content_type(url: str) -> str | None:
+    try:
+        with httpx.Client(follow_redirects=False, timeout=10.0) as client:
+            with client.stream(
+                "GET",
+                url,
+                headers={"User-Agent": "Mozilla/5.0"},
+            ) as response:
+                if response.status_code != 200:
+                    return None
+                content_type = (
+                    response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                )
+                return content_type if content_type in _BANNER_MIME else None
+    except Exception:
+        return None
+
+
 def banner_media(url: str, username: str, content_type: str) -> Media:
     """Accept only a versioned X banner with an observed image MIME."""
     _account_id, version = _banner_path(url)
@@ -76,25 +122,20 @@ def banner_media(url: str, username: str, content_type: str) -> Media:
     )
 
 
-def _browser_cookies(jar: CookieJar) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
+def _browser_cookies(jar: CookieJar, *, purpose: str = "avatar discovery") -> list[dict[str, Any]]:
+    filtered = CookieJar()
     for cookie in jar:
         domain = cookie.domain.lstrip(".").lower()
-        if domain not in {"x.com", "twitter.com"} and not domain.endswith(
-            (".x.com", ".twitter.com")
+        if (
+            domain == "x.com"
+            or domain.endswith(".x.com")
+            or domain == "twitter.com"
+            or domain.endswith(".twitter.com")
         ):
-            continue
-        result.append({
-            "name": cookie.name,
-            "value": cookie.value,
-            "domain": cookie.domain,
-            "path": cookie.path or "/",
-            "secure": cookie.secure,
-            "httpOnly": bool(cookie.has_nonstandard_attr("HttpOnly")),
-            "expires": cookie.expires if cookie.expires is not None else -1,
-        })
+            filtered.set_cookie(cookie)
+    result = to_playwright_cookies(filtered)
     if not any(item["name"] == "auth_token" for item in result):
-        raise ValueError("an authorized X session is required for avatar discovery")
+        raise ValueError(f"an authorized X session is required for {purpose}")
     return result
 
 
@@ -161,7 +202,9 @@ def _profile_from_page(
             route.abort()
             return
         requests += 1
-        if parts.hostname in {"x.com", "api.x.com"} and parts.path.startswith("/i/api/"):
+        if parts.hostname in {"x.com", "api.x.com"} and parts.path.startswith(
+            ("/i/api/", "/graphql/")
+        ):
             api_requests += 1
         if requests > 120 or api_requests > 20:
             exceeded = True
@@ -193,6 +236,15 @@ def _profile_from_page(
             or parts.fragment
         ):
             raise ValueError("X profile redirected away from the requested account")
+        # Give the profile header time to render before reading anchors.
+        for suffix in ("photo", "header_photo"):
+            if (suffix == "photo" and avatar) or (suffix == "header_photo" and banner):
+                try:
+                    page.wait_for_selector(
+                        f'a[href$="/{suffix}"]', timeout=5000, state="attached"
+                    )
+                except Exception:
+                    pass
         def own_image(suffix: str) -> tuple[bool, str | None]:
             links = page.locator(f'a[href$="/{suffix}"]')
             for index in range(min(links.count(), 8)):
@@ -205,13 +257,37 @@ def _profile_from_page(
                 return True, link.locator("img").first.get_attribute("src")
             return False, None
 
+        def meta_image() -> str | None:
+            for prop in ("og:image", "twitter:image"):
+                try:
+                    locator = page.locator(
+                        f'meta[property="{prop}"], meta[name="{prop}"]'
+                    )
+                    value = locator.first.get_attribute("content")
+                except Exception:
+                    value = None
+                if isinstance(value, str) and value:
+                    return value
+            return None
+
         avatar_result: Media | None = None
         banner_result: Media | None = None
         if avatar:
             found, src = own_image("photo")
             if not found or not isinstance(src, str):
-                raise ValueError("X profile avatar could not be verified")
-            if not src.startswith("https://abs.twimg.com/sticky/default_profile_images/"):
+                meta_src = meta_image()
+                if isinstance(meta_src, str) and meta_src.startswith(
+                    "https://abs.twimg.com/sticky/default_profile_images/"
+                ):
+                    avatar_result = None
+                elif isinstance(meta_src, str):
+                    try:
+                        avatar_result = avatar_media(meta_src, username)
+                    except ValueError:
+                        raise ValueError("X profile avatar could not be verified") from None
+                else:
+                    raise ValueError("X profile avatar could not be verified")
+            elif not src.startswith("https://abs.twimg.com/sticky/default_profile_images/"):
                 avatar_result = avatar_media(src, username)
         if banner:
             found, src = own_image("header_photo")
@@ -230,6 +306,16 @@ def _profile_from_page(
                     raise ValueError("X profile banner response could not be verified")
                 selected = candidates[0]
                 banner_result = banner_media(selected, username, banner_mimes[selected])
+            else:
+                for candidate in _banner_candidates_from_html(page.content()):
+                    content_type = _verified_banner_content_type(candidate)
+                    if content_type is None:
+                        continue
+                    try:
+                        banner_result = banner_media(candidate, username, content_type)
+                    except ValueError:
+                        continue
+                    break
         return avatar_result, banner_result
     except SiteRestriction:
         raise
@@ -265,9 +351,18 @@ def discover_profile(
         ) from exc
     try:
         with sync_playwright() as playwright:
-            browser = playwright.firefox.launch(headless=True)
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=chromium_launch_args(),
+                executable_path=chromium_executable_path(),
+            )
             try:
-                context = browser.new_context()
+                context = browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    )
+                )
                 context.add_cookies(cast(Any, cookies))
                 page = context.new_page()
                 return _profile_from_page(page, username, avatar=avatar, banner=banner)
@@ -275,11 +370,15 @@ def discover_profile(
                 browser.close()
     except (SiteRestriction, ValueError):
         raise
-    except Exception:
-        raise ValueError(
-            "X profile browser is unavailable; install Firefox with: "
-            "uv run playwright install firefox"
-        ) from None
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "executable doesn't exist" in msg or "playwright install" in msg:
+            raise ValueError(
+                "X profile browser is unavailable. Install Playwright's Chromium with: "
+                "uv run playwright install chromium, or set CHROMIUM_PATH/BRAVE_PATH "
+                "to your installed browser executable."
+            ) from None
+        raise ValueError("X avatar observation failed") from None
 
 
 def _avatar_from_page(page: Any, username: str) -> Media:

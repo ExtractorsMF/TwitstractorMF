@@ -61,10 +61,66 @@ def test_current_screen_name_camel_case_and_variables_only():
     assert json.loads(request.query(None)["variables"]) == {
         "screenName": "demo", "count": 2,
     }
+    initial_url = (
+        "https://x.com/i/api/graphql/syntheticId/UserPhotoTimeline?"
+        + urlencode({
+            "variables": json.dumps(
+                {"screenName": "demo", "count": 2, "cursor": "initial"}
+            ),
+        })
+    )
+    with_initial = TimelineRequest.from_observed(
+        source="photo", username="demo", url=initial_url,
+        headers={"Authorization": "Bearer synthetic-only"},
+    )
+    assert json.loads(with_initial.query(None)["variables"]) == {
+        "screenName": "demo", "count": 2, "cursor": "initial",
+    }
+    assert json.loads(with_initial.query("next")["variables"]) == {
+        "screenName": "demo", "count": 2, "cursor": "next",
+    }
     bad = url.replace("%22demo%22", "%22another%22")
     with pytest.raises(XRequestError, match="different profile"):
         TimelineRequest.from_observed(
             source="photo", username="demo", url=bad,
+            headers={"Authorization": "Bearer synthetic-only"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("host", "prefix"),
+    [("x.com", "/i/api/graphql"), ("api.x.com", "/graphql")],
+)
+@pytest.mark.parametrize("source", ["photo", "video"])
+def test_current_and_legacy_endpoint_shapes_are_accepted(
+    host: str, prefix: str, source: str
+):
+    operation = "UserPhotoTimeline" if source == "photo" else "UserVideoTimeline"
+    url = f"https://{host}{prefix}/syntheticId/{operation}?" + urlencode({
+        "variables": json.dumps({"screenName": "demo", "count": 20}),
+    })
+    request = TimelineRequest.from_observed(
+        source=source,  # type: ignore[arg-type]
+        username="demo", url=url,
+        headers={"Authorization": "Bearer synthetic-only"},
+    )
+    assert request.endpoint == f"https://{host}{prefix}/syntheticId/{operation}"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.x.com/i/api/graphql/syntheticId/UserPhotoTimeline",
+        "https://x.com/graphql/syntheticId/UserPhotoTimeline",
+        "https://api.x.com/graphql/syntheticId/UserPhotoTimeline/extra",
+        "https://x.com/i/api/graphql/syntheticId/UserVideoTimeline",
+    ],
+)
+def test_mismatched_host_path_or_operation_rejected_before_network(url: str):
+    with pytest.raises(XRequestError, match="endpoint"):
+        TimelineRequest.from_observed(
+            source="photo", username="demo",
+            url=url + "?" + urlencode({"variables": json.dumps({"screenName": "demo"})}),
             headers={"Authorization": "Bearer synthetic-only"},
         )
 
@@ -106,7 +162,7 @@ def test_auth_request_uses_scoped_cookies_csrf_and_bounded_cursor():
     assert first.headers["x-csrf-token"] == "csrf-fixture"
     assert "local-fixture" in first.headers["cookie"]
     assert "do-not-copy-header" not in first.headers["cookie"]
-    assert "cursor" not in json.loads(first.url.params["variables"])
+    assert json.loads(first.url.params["variables"])["cursor"] == "previous"
     assert json.loads(second.url.params["variables"])["cursor"] == "next-cursor"
     assert "synthetic_feature" in second.url.params["features"]
 

@@ -96,6 +96,12 @@ def _media_for_post(
                 )
             )
         elif kind in {"video", "animated_gif"}:
+            availability = _mapping(entity.get("ext_media_availability")).get("status")
+            if isinstance(availability, str) and availability.lower() != "available":
+                unresolved.append(
+                    UnresolvedMedia(post_id, index, media_id, "media_unavailable")
+                )
+                continue
             variants = _mapping(entity.get("video_info")).get("variants")
             candidates: list[tuple[int, str]] = []
             for raw_variant in variants if isinstance(variants, list) else []:

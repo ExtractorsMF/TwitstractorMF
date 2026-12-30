@@ -20,7 +20,9 @@ def _is_profile_media(media: Media, subcategory: str) -> bool:
 def _split_subfolder(
     media: Media, dest: Path, *, subcategory: str = "posts"
 ) -> str | None:
-    """Respect a caller-chosen content directory; otherwise group profile assets."""
+    """Respect a caller-chosen content directory; otherwise group by media type."""
     if _is_profile_media(media, subcategory):
         return None if dest.name == "profile" else "profile"
-    return None
+    if dest.name in CONTENT_DIRS:
+        return None
+    return "videos" if media.type == "video" else "photos"

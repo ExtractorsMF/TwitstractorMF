@@ -57,6 +57,8 @@ class FakePage:
         self, src: str = AVATAR, *, restrict: bool = False,
         banner_url: str | None = None, banner_mime: str = "image/jpeg",
         banner_response_url: str | None = None,
+        meta_image: str | None = None,
+        html: str = "",
     ):
         self.url = "https://x.com/demo"
         self.callbacks = []
@@ -67,6 +69,8 @@ class FakePage:
         self.banner_url = banner_url
         self.banner_mime = banner_mime
         self.banner_response_url = banner_response_url
+        self.meta_image = meta_image
+        self.html = html
 
     def on(self, event, callback):
         assert event == "response"
@@ -93,16 +97,27 @@ class FakePage:
         return SimpleNamespace(status=200)
 
     def wait_for_timeout(self, timeout):
-        assert timeout <= 4000
+        assert timeout <= 5000
+
+    def wait_for_selector(self, selector, **kwargs):
+        return None
+
+    def content(self) -> str:
+        return self.html
 
     def locator(self, selector):
         if selector == 'a[href$="/photo"]':
             return FakeLinks([self.link])
-        assert selector == 'a[href$="/header_photo"]'
-        return FakeLinks(
-            [FakeLink("/demo/header_photo", self.banner_url)]
-            if self.banner_url is not None else []
-        )
+        if selector == 'a[href$="/header_photo"]':
+            return FakeLinks(
+                [FakeLink("/demo/header_photo", self.banner_url)]
+                if self.banner_url is not None else []
+            )
+        if selector.startswith("meta["):
+            return SimpleNamespace(
+                first=SimpleNamespace(get_attribute=lambda name: self.meta_image)
+            )
+        raise AssertionError(f"unexpected selector: {selector}")
 
     def close(self):
         self.closed = True
@@ -144,6 +159,66 @@ def test_mismatched_avatar_anchor_fails_closed():
     page.link.href = "/other/photo"
     with pytest.raises(ValueError, match="avatar"):
         _avatar_from_page(page, "demo")
+
+
+def test_avatar_falls_back_to_meta_image_when_photo_anchor_missing():
+    page = FakePage()
+    page.link.href = "/other/photo"  # no own /photo anchor
+    page.meta_image = AVATAR
+    avatar, banner = _profile_from_page(page, "demo", avatar=True, banner=False)
+    assert avatar is not None
+    assert avatar.filename() == "demo_123.jpg"
+    assert avatar.url == AVATAR
+
+
+def test_avatar_meta_fallback_rejects_non_avatar_url():
+    page = FakePage()
+    page.link.href = "/other/photo"
+    page.meta_image = "https://pbs.twimg.com/media/not_avatar.jpg"
+    with pytest.raises(ValueError, match="avatar"):
+        _profile_from_page(page, "demo", avatar=True, banner=False)
+
+
+def test_banner_falls_back_to_page_source_when_header_anchor_missing(monkeypatch):
+    page = FakePage(html=(
+        '<meta property="og:image" content="https://pbs.twimg.com/profile_images/123/avatar_200x200.jpg"/>'
+        'https://pbs.twimg.com/profile_banners/42/987/600x200 600w, '
+        'https://pbs.twimg.com/profile_banners/42/987/1500x500 1500w'
+    ))
+    # no banner anchor
+    page.banner_url = None
+
+    calls: list[str] = []
+
+    def fake_verify(url: str) -> str | None:
+        calls.append(url)
+        if url == "https://pbs.twimg.com/profile_banners/42/987/1500x500":
+            return "image/jpeg"
+        return None
+
+    monkeypatch.setattr(
+        "twitstractormf._internal.scrape.avatar._verified_banner_content_type",
+        fake_verify,
+    )
+    avatar, banner = _profile_from_page(page, "demo", avatar=False, banner=True)
+    assert avatar is None
+    assert banner is not None
+    assert banner.filename() == "demo_banner_987.jpg"
+    assert banner.url == "https://pbs.twimg.com/profile_banners/42/987/1500x500"
+    assert calls == ["https://pbs.twimg.com/profile_banners/42/987/1500x500"]
+
+
+def test_banner_fallback_ignores_unverified_candidate(monkeypatch):
+    page = FakePage(html="https://pbs.twimg.com/profile_banners/42/987/1500x500")
+    page.banner_url = None
+
+    monkeypatch.setattr(
+        "twitstractormf._internal.scrape.avatar._verified_banner_content_type",
+        lambda url: None,
+    )
+    avatar, banner = _profile_from_page(page, "demo", avatar=False, banner=True)
+    assert avatar is None
+    assert banner is None
 
 
 def test_banner_from_same_profile_page_has_version_and_observed_mime():
@@ -447,7 +522,7 @@ def test_scraper_avatar_facade_needs_auth_and_uses_verified_media(monkeypatch, t
     scraper = Twitscraper(cookies={"auth_token": "synthetic"})
     observed = avatar_media(AVATAR, "demo")
     monkeypatch.setattr(
-        "twitstractormf.client.discover_profile",
+        "twitstractormf._internal.scrape.listing.discover_profile",
         lambda username, jar, *, avatar, banner: (
             observed if avatar else None,
             banner_media(BANNER, username, "image/jpeg") if banner else None,
@@ -483,7 +558,7 @@ def test_scraper_avatar_facade_needs_auth_and_uses_verified_media(monkeypatch, t
 
 def test_scraper_missing_banner_is_skipped_without_transfer(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(
-        "twitstractormf.client.discover_profile",
+        "twitstractormf._internal.scrape.listing.discover_profile",
         lambda username, jar, *, avatar, banner: (None, None),
     )
     monkeypatch.setattr(
@@ -530,12 +605,13 @@ def test_new_avatar_version_keeps_old_file_and_archive_record(tmp_path: Path):
     assert ledger.existing("demo_456", 1) == second.path
 
 
-def test_other_scopes_do_not_open_browser(monkeypatch, tmp_path: Path):
+def test_invalid_selection_or_missing_cookies_fails_before_browser(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(Twitscraper, "get_profile", lambda *args: pytest.fail("browser used"))
-    result = CliRunner().invoke(app, ["@demo", "--dest", str(tmp_path)])
+    monkeypatch.setattr(Twitscraper, "get_posts", lambda *args: pytest.fail("browser used"))
+    result = CliRunner().invoke(app, ["@demo", "--dest", str(tmp_path / "dl")])
     assert result.exit_code == 1
-    assert "not available yet" in result.stderr
-    assert not list(tmp_path.iterdir())
+    assert "requires --cookies" in result.stderr
+    assert not (tmp_path / "dl").exists()
     for args in (
         ["--profile", "--exclude", "avatar,banner"],
         ["--profile", "--exclude", "profile"],

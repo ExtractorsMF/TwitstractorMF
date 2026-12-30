@@ -29,12 +29,16 @@ def _event(
     query_id: str = "synthetic",
     body: dict | None = None,
     content_type: str = "application/json",
+    cursor: str | None = None,
 ) -> ObservedTimelineResponse:
     operation = "UserPhotoTimeline" if source == "photo" else "UserVideoTimeline"
+    variables: dict[str, str] = {"screenName": username}
+    if cursor is not None:
+        variables["cursor"] = cursor
     url = (
         f"https://{host}/i/api/graphql/{query_id}/{operation}?"
         + urlencode({
-            "variables": json.dumps({"screenName": username}),
+            "variables": json.dumps(variables),
             "features": json.dumps({"synthetic": True}),
         })
     )
@@ -75,6 +79,37 @@ def test_two_valid_sources_required_and_no_sensitive_fields_in_repr():
     discovery.close()
     with pytest.raises(DiscoveryIncomplete):
         discovery.complete()
+
+
+def test_api_x_com_graphql_endpoint_is_discovered():
+    discovery = PassiveTimelineDiscovery("demo")
+    for source in ("photo", "video"):
+        operation = "UserPhotoTimeline" if source == "photo" else "UserVideoTimeline"
+        url = (
+            f"https://api.x.com/graphql/syntheticId/{operation}?"
+            + urlencode({"variables": json.dumps({"screenName": "demo"})})
+        )
+        event = ObservedTimelineResponse(
+            url=url,
+            request_headers={"Authorization": "Bearer synthetic-secret"},
+            status=200,
+            content_type="application/json",
+            body={
+                "data": {"user_result_by_screen_name": {"result": {
+                    f"profile_user_{source}_timeline": {
+                        "timeline": {"instructions": []}
+                    }
+                }}}
+            },
+        )
+        assert discovery.observe(event)
+    specs = discovery.complete()
+    assert specs["photo"].endpoint == (
+        "https://api.x.com/graphql/syntheticId/UserPhotoTimeline"
+    )
+    assert specs["video"].endpoint == (
+        "https://api.x.com/graphql/syntheticId/UserVideoTimeline"
+    )
 
 
 def test_unknown_host_or_wrong_user_cannot_be_discovered():
@@ -138,6 +173,16 @@ def test_repeated_cursor_request_does_not_create_a_second_source():
     assert discovery.observe(_event("photo"))
     with pytest.raises(DiscoveryIncomplete):
         discovery.complete()
+
+
+def test_observed_source_with_different_paging_cursor_is_still_same_operation():
+    discovery = PassiveTimelineDiscovery("demo")
+    assert discovery.observe(_event("photo", cursor="first-cursor"))
+    assert discovery.observe(_event("photo", cursor="second-cursor"))
+    assert discovery.observe(_event("video"))
+    specs = discovery.complete()
+    assert set(specs) == {"photo", "video"}
+    assert json.loads(specs["photo"].params["variables"])["cursor"] == "first-cursor"
 
 
 def test_validated_observations_feed_two_request_offline_walk():

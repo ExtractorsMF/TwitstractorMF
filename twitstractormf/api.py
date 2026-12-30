@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from http.cookiejar import CookieJar
 from typing import Any
 
+from twitstractormf._backend import validate_impersonate_target
 from twitstractormf._internal.parsing.timeline import (
     TimelinePage,
     TimelineSource,
@@ -12,16 +14,38 @@ from twitstractormf._internal.parsing.timeline import (
 from twitstractormf._internal.parsing.verified_photo import (
     parse_verified_photo_page as parse_verified_photo_payload,
 )
-from twitstractormf._internal.scrape.listing import fetch_profile, list_posts
+from twitstractormf._internal.parsing.verified_photo import (
+    parse_verified_timeline_page,
+    resolve_owner_user_id,
+)
+from twitstractormf._internal.scrape.listing import fetch_profile, scrape_posts
 from twitstractormf._internal.scrape.report import ScrapeReport
 from twitstractormf._internal.scrape.walker import FetchPage, WalkResult, walk_timelines
 from twitstractormf.models import Post, Profile
+from twitstractormf.rate_limit import RateLimitConfig
 
 
 class TwitsAPI:
-    def __init__(self, *, stop_on_restriction: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        stop_on_restriction: bool = False,
+        cookies: CookieJar | None = None,
+        timeout: float = 15.0,
+        rate_limit: RateLimitConfig | None = None,
+        max_pages_per_source: int = 1,
+        impersonate: str | None = None,
+    ) -> None:
+        if impersonate is not None:
+            validate_impersonate_target(impersonate)
         self.stop_on_restriction = stop_on_restriction
+        self.cookies = cookies
+        self.timeout = timeout
+        self.rate_limit = rate_limit
+        self.max_pages_per_source = max_pages_per_source
+        self.impersonate = impersonate
         self.last_report = ScrapeReport()
+        self.last_owner_user_id: str | None = None
 
     def parse_page(
         self,
@@ -76,6 +100,31 @@ class TwitsAPI:
         )
         return page
 
+    def parse_verified_video_page(
+        self, payload: dict[str, Any], *, username: str
+    ) -> TimelinePage:
+        """Parse one already observed video page with verified owner identity."""
+        self.last_report = ScrapeReport(
+            truncated=True, stop_reason="video timeline validation failed"
+        )
+        page = parse_verified_timeline_page(payload, username=username, source="video")
+        self.last_report = ScrapeReport(
+            posts=len(page.posts),
+            media=sum(len(post.media) for post in page.posts),
+            pages_fetched=1,
+            excluded=page.excluded,
+            unresolved=len(page.unresolved),
+            truncated=True,
+            stop_reason="first video timeline page only; pagination unknown",
+        )
+        return page
+
+    def resolve_owner_user_id(
+        self, payload: dict[str, Any], *, username: str, source: TimelineSource = "photo"
+    ) -> str:
+        """Return the verified numeric profile ID from one observed page."""
+        return resolve_owner_user_id(payload, username=username, source=source)
+
     def walk_pages(
         self,
         fetch_page: FetchPage,
@@ -96,11 +145,49 @@ class TwitsAPI:
         self.last_report = result.report
         return result
 
-    def get_profile(self, username: str) -> Profile:
-        return fetch_profile(username)
+    def get_profile(
+        self,
+        username: str,
+        *,
+        include_avatar: bool = True,
+        include_banner: bool = True,
+    ) -> Profile:
+        if not isinstance(self.cookies, CookieJar):
+            raise ValueError(
+                "an authorized X session is required for profile discovery"
+            )
+        profile = fetch_profile(
+            username,
+            cookies=self.cookies,
+            include_avatar=include_avatar,
+            include_banner=include_banner,
+        )
+        self.last_report = ScrapeReport(
+            profile_pic=profile.profile_pic_media is not None,
+            banner=profile.banner_media is not None,
+        )
+        if self.last_owner_user_id and profile.username.lower() == username.lower():
+            return profile.model_copy(update={"user_id": self.last_owner_user_id})
+        return profile
 
     def get_posts(self, username: str, *, limit: int | None = None) -> list[Post]:
-        return list_posts(username, limit=limit)
+        if not isinstance(self.cookies, CookieJar):
+            raise ValueError(
+                "an authorized X session is required for timeline discovery"
+            )
+        result = scrape_posts(
+            username,
+            cookies=self.cookies,
+            limit=limit,
+            max_pages_per_source=self.max_pages_per_source,
+            timeout=self.timeout,
+            rate_limit=self.rate_limit,
+            stop_on_restriction=self.stop_on_restriction,
+            impersonate=self.impersonate,
+        )
+        self.last_report = result.report
+        self.last_owner_user_id = result.owner_user_id or None
+        return result.posts
 
     def close(self) -> None:
         """No transport is allocated by the offline facade."""
