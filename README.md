@@ -19,9 +19,8 @@ Part of the **ExtractorsMF / ScrapMF** family. Same family rules, same ruthless 
   profile images both require browser discovery.
 - Your **own authorized X/Twitter session** as a Netscape `cookies.txt` export or a supported local browser profile.
 - Optional extras:
-  - `browser`: `browser-cookie3` for importing cookies from supported local browsers.
-  - `avatar`: compatibility alias; Playwright is installed by default.
   - `antibot`: `curl_cffi` for TLS impersonation (`--impersonate`).
+  - `browser` / `avatar`: backward-compatible aliases (already included in core).
 
 > Profile-image/timeline discovery opens a short-lived authenticated browser page. Install Playwright Chromium once, or reuse your own installed Chromium browser (Brave/Chrome/Chromium/Edge are auto-detected; you can also set `CHROMIUM_PATH`/`BRAVE_PATH`):
 >
@@ -35,11 +34,16 @@ Part of the **ExtractorsMF / ScrapMF** family. Same family rules, same ruthless 
 ## Install
 
 ```bash
-uv pip install -e ".[dev]"                 # development checkout
 pip install twitstractormf                 # library + CLI
-pip install 'twitstractormf[browser]'      # browser cookie import
-pip install 'twitstractormf[avatar]'       # legacy alias; Playwright is now a core dependency
-pip install 'twitstractormf[antibot]'      # TLS impersonation (curl_cffi)
+python -m playwright install chromium      # one-time browser for X discovery
+pip install 'twitstractormf[antibot]'      # optional TLS impersonation (curl_cffi)
+```
+
+Development checkout:
+
+```bash
+uv pip install -e ".[dev]"
+uv run playwright install chromium
 ```
 
 ## Quickstart

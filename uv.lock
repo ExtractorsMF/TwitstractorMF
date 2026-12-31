@@ -1329,6 +1329,7 @@ name = "twitstractormf"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "browser-cookie3" },
     { name = "httpx", extra = ["http2"] },
     { name = "playwright" },
     { name = "pydantic" },
@@ -1341,9 +1342,6 @@ dependencies = [
 antibot = [
     { name = "curl-cffi" },
 ]
-browser = [
-    { name = "browser-cookie3" },
-]
 dev = [
     { name = "hatchling" },
     { name = "mypy" },
@@ -1353,7 +1351,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "browser-cookie3", marker = "extra == 'browser'", specifier = ">=0.20" },
+    { name = "browser-cookie3", specifier = ">=0.20" },
     { name = "curl-cffi", marker = "extra == 'antibot'", specifier = ">=0.7" },
     { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.26" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
