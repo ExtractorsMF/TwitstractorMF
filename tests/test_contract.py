@@ -1,5 +1,6 @@
 """CLI and import contract; tests use synthetic payloads and never touch X."""
 
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -14,10 +15,12 @@ from twitstractormf.safety import SiteRestriction
 
 def test_public_exports_and_version():
     assert Twitscraper and Media and Post and Profile
-    assert __version__ == "1.0.0"
+    assert __version__ == version("twitstractormf")
     assert issubclass(SiteRestriction, BaseException)
     assert not issubclass(SiteRestriction, Exception)
-    assert CliRunner().invoke(app, ["--version"]).stdout.strip() == "twitstractormf 1.0.0"
+    assert CliRunner().invoke(app, ["--version"]).stdout.strip() == (
+        f"twitstractormf {__version__}"
+    )
 
 
 def test_help_has_common_flags_and_banner():
