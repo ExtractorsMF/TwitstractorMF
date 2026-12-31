@@ -21,8 +21,11 @@ def test_public_exports_and_version():
 
 
 def test_help_has_common_flags_and_banner():
-    result = CliRunner().invoke(app, ["--help"])
+    result = CliRunner().invoke(
+        app, ["--help"], env={"COLUMNS": "300", "NO_COLOR": "1", "TERM": "dumb"}
+    )
     assert result.exit_code == 0
+    output = result.stdout
     for flag in (
         "--cookies", "--cookies-from-browser", "--dest", "--limit", "--media-limit",
         "--include",
@@ -30,8 +33,8 @@ def test_help_has_common_flags_and_banner():
         "--archive",
         "--get-urls", "--stop-on-restriction", "--impersonate", "--verbose",
     ):
-        assert flag in result.stdout
-    assert "banner" in result.stdout
+        assert flag in output
+    assert "banner" in output
 
 
 def test_selection_precedence_and_target_validation():
