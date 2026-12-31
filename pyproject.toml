@@ -28,7 +28,14 @@ dependencies = [
 antibot = ["curl_cffi>=0.7"]
 browser = []  # Backward-compatible extra; browser-cookie3 is now a core dependency.
 avatar = []  # Backward-compatible extra; browser discovery is now required by core flows.
-dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.10", "hatchling>=1.26"]
+dev = [
+  "pytest>=8",
+  "ruff>=0.8",
+  "mypy>=1.10",
+  "hatchling>=1.26",
+  "python-semantic-release>=9,<10",
+  "gitpython<3.1.60",
+]
 
 [project.urls]
 Homepage = "https://github.com/ExtractorsMF/TwitstractorMF"
@@ -66,3 +73,22 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.semantic_release]
+version_toml = ["pyproject.toml:project.version"]
+version_variables = ["twitstractormf/__init__.py:__version__"]
+tag_format = "v{version}"
+commit_parser = "conventional"
+# Run before the bot commits/tags so Docker's --locked install uses the new version.
+build_command = "uv lock --upgrade-package twitstractormf && git add uv.lock && uv build"
+
+[tool.semantic_release.branches.main]
+match = "main"
+prerelease = false
+
+[tool.semantic_release.commit_parser_options]
+minor_tags = ["feat"]
+patch_tags = ["fix", "perf", "refactor"]
+
+[tool.semantic_release.remote]
+type = "github"

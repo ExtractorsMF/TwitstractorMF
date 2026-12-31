@@ -252,7 +252,19 @@ docker run --rm \
 ```
 
 > In containers, mount a `cookies.txt` file. `--cookies-from-browser` usually won't work inside a container because your browser lives on the host.
-CI builds and smokes this image without publishing it. Release artifacts are built only through a manually dispatched, existing-tag check; neither workflow publishes or creates tags.
+CI builds and smokes the image without publishing it. A new semantic release also publishes
+`ghcr.io/extractorsmf/twitstractormf:<version>` and `:latest` for amd64 and arm64.
+
+### Automated releases
+
+On a push to `main`, Python Semantic Release reads commits since the latest `v*` tag:
+`feat:` bumps the minor version, `fix:`, `perf:` and `refactor:` bump the patch
+version, and a breaking change bumps the major version. Other commits (including
+`chore:`) do not create a release. The release workflow tests the project, updates
+`pyproject.toml`, `twitstractormf/__init__.py` and `uv.lock` together, then pushes
+the version commit and tag, creates a GitHub Release with wheel and sdist, and
+publishes the GHCR image. The existing `v1.0.1` release remains the starting tag.
+No PyPI publishing is configured yet.
 
 ## Development
 
