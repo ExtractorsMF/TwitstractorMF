@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.tag }}
       - uses: astral-sh/setup-uv@v5
       - name: Check tag and package version
         env:
@@ -38,7 +39,7 @@ jobs:
               raise SystemExit("expected a v<major>.<minor>.<patch> tag")
           if tag != f"v{version}" or f'__version__ = "{version}"' not in init:
               raise SystemExit("tag, project.version and package __version__ differ")
-          if subprocess.check_output(["git", "rev-parse", tag]).strip() != subprocess.check_output(
+          if subprocess.check_output(["git", "rev-parse", f"{tag}^{{commit}}"]).strip() != subprocess.check_output(
               ["git", "rev-parse", "HEAD"]
           ).strip():
               raise SystemExit("tag must point to the checked-out commit")
