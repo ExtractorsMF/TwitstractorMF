@@ -14,10 +14,10 @@ from twitstractormf.safety import SiteRestriction
 
 def test_public_exports_and_version():
     assert Twitscraper and Media and Post and Profile
-    assert __version__ == "0.1.0"
+    assert __version__ == "1.0.0"
     assert issubclass(SiteRestriction, BaseException)
     assert not issubclass(SiteRestriction, Exception)
-    assert CliRunner().invoke(app, ["--version"]).stdout.strip() == "twitstractormf 0.1.0"
+    assert CliRunner().invoke(app, ["--version"]).stdout.strip() == "twitstractormf 1.0.0"
 
 
 def test_help_has_common_flags_and_banner():
