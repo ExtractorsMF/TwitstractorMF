@@ -46,6 +46,7 @@ class PassiveTimelineDiscovery:
         self._closed = False
         self._invalid = False
         self._photo_nodes_observed = False
+        self._populated_sources: set[TimelineSource] = set()
 
     @property
     def photo_timeline_empty(self) -> bool:
@@ -55,6 +56,7 @@ class PassiveTimelineDiscovery:
     def _invalidate(self) -> NoReturn:
         self._invalid = True
         self._requests.clear()
+        self._populated_sources.clear()
         raise DiscoveryIncomplete("X timeline observation could not be verified")
 
     def observe(self, event: ObservedTimelineResponse) -> bool:
@@ -106,7 +108,8 @@ class PassiveTimelineDiscovery:
         timeline = source_data.get("timeline") if isinstance(source_data, dict) else None
         if not isinstance(timeline, dict) or not isinstance(timeline.get("instructions"), list):
             self._invalidate()
-        if source == "photo" and _tweet_nodes(timeline["instructions"]):
+        has_tweets = bool(_tweet_nodes(timeline["instructions"]))
+        if source == "photo" and has_tweets:
             self._photo_nodes_observed = True
         try:
             spec = TimelineRequest.from_observed(
@@ -125,8 +128,16 @@ class PassiveTimelineDiscovery:
                 or existing.headers != spec.headers
             ):
                 self._invalidate()
+            # X can first request an empty, cursor-bearing page while clearing
+            # a profile notice. Replay the first verified page with tweet nodes
+            # rather than pinning the initial empty request forever.
+            if has_tweets and source not in self._populated_sources:
+                self._requests[source] = spec
+                self._populated_sources.add(source)
             return True
         self._requests[source] = spec
+        if has_tweets:
+            self._populated_sources.add(source)
         return True
 
     def complete(
@@ -140,10 +151,30 @@ class PassiveTimelineDiscovery:
             accepted.append({"photo"})
         if allow_video_only:
             accepted.append({"video"})
-        if self._closed or self._invalid or sources not in accepted:
-            raise DiscoveryIncomplete("both X timeline sources must be observed")
-        return dict(self._requests)
+        if self._closed:
+            raise DiscoveryIncomplete("X timeline discovery is closed")
+        if self._invalid:
+            raise DiscoveryIncomplete("X timeline observation could not be verified")
+        if sources in accepted:
+            return dict(self._requests)
+        if not sources:
+            raise DiscoveryIncomplete(
+                "no X timeline GraphQL responses were observed "
+                "(session may be invalid/expired, redirected to login/challenge, "
+                "or X endpoint/UI changed)"
+            )
+        missing = {"photo", "video"} - sources
+        if missing == {"video"}:
+            raise DiscoveryIncomplete(
+                "only photo timeline source was observed; video timeline source missing"
+            )
+        if missing == {"photo"}:
+            raise DiscoveryIncomplete(
+                "only video timeline source was observed; photo timeline source missing"
+            )
+        raise DiscoveryIncomplete("X timeline observation could not be verified")
 
     def close(self) -> None:
         self._requests.clear()
+        self._populated_sources.clear()
         self._closed = True

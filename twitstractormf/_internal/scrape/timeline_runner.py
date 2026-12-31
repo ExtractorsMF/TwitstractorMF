@@ -10,6 +10,7 @@ state or captures request headers/cookies to disk.
 from __future__ import annotations
 
 import re
+import sys
 from http.cookiejar import CookieJar
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit
@@ -33,6 +34,11 @@ from twitstractormf.safety import SiteRestriction
 _MAX_REQUESTS = 140
 _MAX_API_REQUESTS = 24
 _ALLOWED_HOSTS = frozenset({"x.com", "api.x.com", "abs.twimg.com"})
+_SENSITIVE_PROFILE_WARNINGS = (
+    "This profile may include potentially sensitive content",
+    "Este perfil puede incluir contenido potencialmente delicado",
+)
+_SENSITIVE_PROFILE_BUTTONS = ("Yes, view profile", "Sí, ver perfil")
 
 
 def _locator_first(page: Any, role: str, name: str) -> Any | None:
@@ -58,6 +64,27 @@ def _videos_control(page: Any) -> Any | None:
         except Exception:
             continue
     return None
+
+
+def _confirm_sensitive_profile(page: Any, username: str) -> bool:
+    """Use X's own profile control only for its recognized sensitive-content notice."""
+    parts = urlsplit(page.url)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "x.com"
+        or parts.path.rstrip("/").lower() != f"/{username.lower()}/media"
+        or parts.query
+        or parts.fragment
+    ):
+        return False
+    for warning in _SENSITIVE_PROFILE_WARNINGS:
+        if page.get_by_text(warning, exact=False).count() == 0:
+            continue
+        for name in _SENSITIVE_PROFILE_BUTTONS:
+            if (button := _locator_first(page, "button", name)) is not None:
+                button.click(timeout=5000)
+                return True
+    return False
 
 
 def _own_photo_visible(page: Any, username: str) -> bool:
@@ -89,7 +116,11 @@ def _own_photo_visible(page: Any, username: str) -> bool:
 
 
 def _timeline_requests_from_page(
-    page: Any, username: str, *, source: TimelineSource | None = None
+    page: Any,
+    username: str,
+    *,
+    source: TimelineSource | None = None,
+    verbose: bool = False,
 ) -> dict[TimelineSource, TimelineRequest]:
     """Observe timelines on a page owned by the caller; never invent a source."""
     if re.fullmatch(r"[A-Za-z0-9_]{1,15}", username) is None:
@@ -164,6 +195,9 @@ def _timeline_requests_from_page(
             raise ValueError("X media page could not be verified")
         page.wait_for_timeout(3000)
         check_state()
+        if _confirm_sensitive_profile(page, username):
+            page.wait_for_timeout(3000)
+            check_state()
         photos = next(
             (
                 locator
@@ -204,13 +238,25 @@ def _timeline_requests_from_page(
         # A verified photo request can still yield partial, explicitly
         # reported results when X does not expose a video control/response.
         # No guessed endpoint or additional browser navigation is permitted.
-        observed = observer.complete(
-            allow_photo_only=True, allow_video_only=source == "video"
-        )
+        try:
+            observed = observer.complete(
+                allow_photo_only=True, allow_video_only=source == "video"
+            )
+        except DiscoveryIncomplete as exc:
+            diag = observer.diagnostics_summary(final_url=getattr(page, "url", None))
+            if verbose:
+                print(f"debug — timeline discovery: {diag}", file=sys.stderr)
+            raise DiscoveryIncomplete(f"{exc} ({diag})") from None
         if source is not None:
             if source not in observed:
-                raise DiscoveryIncomplete("requested X timeline source was not observed")
+                diag = observer.diagnostics_summary(final_url=getattr(page, "url", None))
+                raise DiscoveryIncomplete(
+                    f"requested X timeline source was not observed ({diag})"
+                )
             return {source: observed[source]}
+        if verbose:
+            diag = observer.diagnostics_summary(final_url=getattr(page, "url", None))
+            print(f"debug — timeline discovery: {diag}", file=sys.stderr)
         return observed
     except (SiteRestriction, DiscoveryIncomplete, ValueError):
         if restricted:
@@ -239,12 +285,22 @@ def _timeline_requests_from_page(
 
 
 def discover_timeline_requests(
-    username: str, jar: CookieJar, *, source: TimelineSource | None = None
+    username: str,
+    jar: CookieJar,
+    *,
+    source: TimelineSource | None = None,
+    verbose: bool = False,
 ) -> dict[TimelineSource, TimelineRequest]:
     """Visit the media tab once; return only observed, verified request metadata."""
     if re.fullmatch(r"[A-Za-z0-9_]{1,15}", username) is None:
         raise ValueError("invalid X profile handle")
     cookies = _browser_cookies(jar, purpose="timeline discovery")
+    if verbose and not any(cookie.name == "ct0" for cookie in jar):
+        print(
+            "debug — no ct0 cookie found in session jar; X may require ct0 for "
+            "authenticated timeline discovery",
+            file=sys.stderr,
+        )
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -265,7 +321,9 @@ def discover_timeline_requests(
                 )
                 context.add_cookies(cast(Any, cookies))
                 page = context.new_page()
-                return _timeline_requests_from_page(page, username, source=source)
+                return _timeline_requests_from_page(
+                    page, username, source=source, verbose=verbose
+                )
             finally:
                 browser.close()
     except (SiteRestriction, DiscoveryIncomplete, ValueError):

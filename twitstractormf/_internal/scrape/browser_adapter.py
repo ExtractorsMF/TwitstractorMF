@@ -94,6 +94,11 @@ class PassivePageObserver:
         self._invalid = False
         self._restricted = False
         self._finished = False
+        self._responses_seen = 0
+        self._x_responses_seen = 0
+        self._graphql_operations_seen: list[str] = []
+        self._timeline_candidates_seen = 0
+        self._candidate_rejections: list[str] = []
 
     def attach(self) -> None:
         if self._attached or self._invalid or self._restricted or self._finished:
@@ -115,23 +120,46 @@ class PassivePageObserver:
     def photo_timeline_empty(self) -> bool:
         return self._discovery.photo_timeline_empty
 
+    def _note_rejection(self, reason: str) -> None:
+        if reason not in self._candidate_rejections and len(self._candidate_rejections) < 8:
+            self._candidate_rejections.append(reason)
+
     def _on_response(self, response: BrowserResponse) -> None:
         try:
             if not self._attached or self._finished:
                 return
+            self._responses_seen += 1
             url = response.url
             path = _x_path(url)
             if path is None:
                 return
+            self._x_responses_seen += 1
             if _account_restricted(path, response.status):
                 self._restricted = True
                 self.detach()
                 return
-            if path.rsplit("/", 1)[-1] not in _OPERATIONS:
+            operation = path.rsplit("/", 1)[-1]
+            if path.startswith(("/i/api/graphql/", "/graphql/")):
+                if operation and operation not in self._graphql_operations_seen:
+                    if len(self._graphql_operations_seen) < 12:
+                        self._graphql_operations_seen.append(operation)
+            if operation not in _OPERATIONS:
                 return
+            self._timeline_candidates_seen += 1
             mime = response.headers.get("content-type", "")
             body: dict[str, Any] | None = None
             headers: dict[str, str] = {}
+            if response.status in {401, 403, 429} or 300 <= response.status < 400:
+                self._note_rejection(f"{operation}:status:{response.status}")
+            elif response.status != 200:
+                self._note_rejection(f"{operation}:status:{response.status}")
+            elif mime.split(";", 1)[0].strip().lower() in {
+                "text/html",
+                "application/xhtml+xml",
+            }:
+                self._note_rejection(f"{operation}:html")
+            elif mime.split(";", 1)[0].strip().lower() != "application/json":
+                self._note_rejection(f"{operation}:content-type")
             if (
                 response.status == 200
                 and mime.split(";", 1)[0].strip().lower() == "application/json"
@@ -149,6 +177,9 @@ class PassivePageObserver:
                 except Exception:
                     # Browser errors may contain signed URLs or profile data.
                     body = None
+                    self._note_rejection(f"{operation}:json-unreadable")
+                if body is None:
+                    self._note_rejection(f"{operation}:empty-body")
             self._discovery.observe(
                 ObservedTimelineResponse(
                     url=url,
@@ -162,12 +193,29 @@ class PassivePageObserver:
             self._restricted = True
             self.detach()
         except DiscoveryIncomplete:
+            self._note_rejection("timeline:invalid")
             self._invalid = True
             self.detach()
         except Exception:
             # Never expose raw browser exceptions: some include request URLs.
+            self._note_rejection("timeline:exception")
             self._invalid = True
             self.detach()
+
+    def diagnostics_summary(self, *, final_url: str | None = None) -> str:
+        parts = [
+            f"responses={self._responses_seen}",
+            f"x_responses={self._x_responses_seen}",
+            f"timeline_candidates={self._timeline_candidates_seen}",
+        ]
+        if self._graphql_operations_seen:
+            ops = ",".join(self._graphql_operations_seen[:8])
+            parts.append(f"graphql_ops={ops}")
+        if self._candidate_rejections:
+            parts.append(f"rejections={','.join(self._candidate_rejections[:6])}")
+        if final_url:
+            parts.append(f"final_url={final_url}")
+        return "; ".join(parts)
 
     def complete(
         self, *, allow_photo_only: bool = False, allow_video_only: bool = False

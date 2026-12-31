@@ -35,6 +35,7 @@ def scrape_posts(
     source: TimelineSource | None = None,
     stop_on_restriction: bool = False,
     impersonate: str | None = None,
+    verbose: bool = False,
 ) -> WalkResult:
     """List verified photo/video posts for one profile with bounded requests."""
     if _HANDLE.fullmatch(username) is None:
@@ -50,9 +51,9 @@ def scrape_posts(
     if source not in {None, "photo", "video"}:
         raise ValueError("invalid X timeline source")
     requests = (
-        discover_timeline_requests(username, cookies)
+        discover_timeline_requests(username, cookies, verbose=verbose)
         if source is None
-        else discover_timeline_requests(username, cookies, source=source)
+        else discover_timeline_requests(username, cookies, source=source, verbose=verbose)
     )
     if pacer is not None:
         pacer.note_external_activity()

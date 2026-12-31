@@ -70,7 +70,7 @@ def test_two_valid_sources_required_and_no_sensitive_fields_in_repr():
     assert "never-keep-this-header" not in repr(photo)
     assert discovery.observe(photo)
     assert discovery.photo_timeline_empty
-    with pytest.raises(DiscoveryIncomplete, match="both"):
+    with pytest.raises(DiscoveryIncomplete, match="video timeline source missing"):
         discovery.complete()
     assert set(discovery.complete(allow_photo_only=True)) == {"photo"}
     assert discovery.observe(_event("video"))
@@ -81,6 +81,19 @@ def test_two_valid_sources_required_and_no_sensitive_fields_in_repr():
     discovery.close()
     with pytest.raises(DiscoveryIncomplete):
         discovery.complete()
+
+
+def test_no_sources_observed_reports_actionable_error():
+    discovery = PassiveTimelineDiscovery("demo")
+    with pytest.raises(
+        DiscoveryIncomplete, match="no X timeline GraphQL responses were observed"
+    ):
+        discovery.complete()
+    discovery = PassiveTimelineDiscovery("demo")
+    with pytest.raises(
+        DiscoveryIncomplete, match="no X timeline GraphQL responses were observed"
+    ):
+        discovery.complete(allow_photo_only=True)
 
 
 def test_api_x_com_graphql_endpoint_is_discovered():
@@ -187,6 +200,33 @@ def test_observed_source_with_different_paging_cursor_is_still_same_operation():
     specs = discovery.complete()
     assert set(specs) == {"photo", "video"}
     assert json.loads(specs["photo"].params["variables"])["cursor"] == "first-cursor"
+
+
+@pytest.mark.parametrize("source", ["photo", "video"])
+def test_first_populated_response_replaces_empty_initial_request(source):
+    discovery = PassiveTimelineDiscovery("demo")
+    discovery.observe(_event(source, cursor="empty-cursor"))
+    if source == "photo":
+        assert discovery.photo_timeline_empty
+    populated = {
+        "data": {"user_result_by_screen_name": {"result": {
+            f"profile_user_{source}_timeline": {"timeline": {"instructions": [{
+                "module_items": [{
+                    "item": {"itemContent": {"tweet_results": {"result": {
+                        "rest_id": "123"
+                    }}}}
+                }]
+            }]}}
+        }}}
+    }
+    discovery.observe(_event(source, cursor="populated-cursor", body=populated))
+    discovery.observe(_event(source, cursor="later-cursor", body=populated))
+    request = discovery.complete(
+        allow_photo_only=source == "photo", allow_video_only=source == "video"
+    )[source]
+    assert json.loads(request.params["variables"])["cursor"] == "populated-cursor"
+    if source == "photo":
+        assert not discovery.photo_timeline_empty
 
 
 def test_validated_observations_feed_two_request_offline_walk():

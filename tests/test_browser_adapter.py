@@ -81,7 +81,7 @@ def test_missing_source_stays_disabled_and_unsubscribes():
     page = FakePage()
     with PassivePageObserver(page, "demo") as observer:
         page.emit(FakeResponse("photo"))
-        with pytest.raises(DiscoveryIncomplete, match="both"):
+        with pytest.raises(DiscoveryIncomplete, match="video timeline source missing"):
             observer.complete()
         assert page.callbacks == []
 

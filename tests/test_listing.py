@@ -68,7 +68,7 @@ def test_scrape_posts_reconciles_mixed_carousel_with_one_request_per_source(monk
     discovered: list = []
     specs = {"photo": object(), "video": object()}
 
-    def fake_discover(username, jar):
+    def fake_discover(username, jar, **kwargs):
         discovered.append((username, jar))
         return specs
 
@@ -114,7 +114,7 @@ def test_photo_only_discovery_returns_partial_posts_with_explicit_error(monkeypa
     cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object()},
+        lambda username, jar, **kwargs: {"photo": object()},
     )
     calls: list = []
     _fake_transport(
@@ -137,7 +137,7 @@ def test_single_source_listing_validates_owner_without_requesting_other_source(
     cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
     observed: list[str] = []
 
-    def fake_discover(username, jar, *, source):
+    def fake_discover(username, jar, *, source, **kwargs):
         observed.append(source)
         return {source: object()}
 
@@ -175,7 +175,7 @@ def test_twits_api_get_posts_records_last_report(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     config = RateLimitConfig(enabled=False)
     api = TwitsAPI(cookies=cookies, timeout=9.0, rate_limit=config,
@@ -200,7 +200,7 @@ def test_twits_api_passes_impersonate_to_live_transport(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     api = TwitsAPI(cookies=cookies, impersonate="chrome")
     posts = api.get_posts("demo", limit=1)
@@ -217,7 +217,7 @@ def test_twitscraper_passes_rate_and_session_config_to_live_posts(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     scraper = Twitscraper(
         cookies={"auth_token": "fixture", "ct0": "csrf"},
@@ -257,7 +257,7 @@ def test_pacer_marks_browser_completion_before_first_timeline_replay(monkeypatch
     )
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     payloads = {
         "photo": _photo_payload(_post("postA", [_photo("p1", "a.jpg")])),
@@ -354,7 +354,7 @@ def test_scrape_posts_paginates_bounded_pages_and_passes_budget(monkeypatch):
     cookies = load_cookies_dict({"auth_token": "fixture", "ct0": "csrf"})
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
 
     photo_first = _photo_payload(_post("postA", [_photo("p1", "a.jpg")]))
@@ -430,7 +430,7 @@ def test_get_posts_exposes_verified_owner_user_id(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     scraper = Twitscraper(cookies={"auth_token": "fixture", "ct0": "csrf"})
     scraper.get_posts("demo")
@@ -468,7 +468,7 @@ def test_twitscraper_passes_max_pages_to_live_posts(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     scraper = Twitscraper(
         cookies={"auth_token": "fixture", "ct0": "csrf"},
@@ -486,7 +486,7 @@ def test_default_max_pages_uses_max_safe_budget(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     scraper = Twitscraper(cookies={"auth_token": "fixture", "ct0": "csrf"})
     scraper.get_posts("demo")
@@ -503,7 +503,7 @@ def test_list_posts_returns_posts_without_report(monkeypatch):
     _fake_transport(monkeypatch, payloads, calls)
     monkeypatch.setattr(
         listing, "discover_timeline_requests",
-        lambda username, jar: {"photo": object(), "video": object()},
+        lambda username, jar, **kwargs: {"photo": object(), "video": object()},
     )
     posts = listing.list_posts("demo", cookies=cookies)
     assert [post.id for post in posts] == ["postA"]

@@ -36,6 +36,7 @@ class TwitsAPI:
         pacer: RequestPacer | None = None,
         max_pages_per_source: int = 5,
         impersonate: str | None = None,
+        verbose: bool = False,
     ) -> None:
         if impersonate is not None:
             validate_impersonate_target(impersonate)
@@ -46,6 +47,7 @@ class TwitsAPI:
         self.pacer = pacer
         self.max_pages_per_source = max_pages_per_source
         self.impersonate = impersonate
+        self.verbose = verbose
         self.last_report = ScrapeReport()
         self.last_owner_user_id: str | None = None
         self._last_owner_username: str | None = None
@@ -210,6 +212,7 @@ class TwitsAPI:
             impersonate=self.impersonate,
             pacer=self.pacer,
             source=source,
+            verbose=self.verbose,
         )
         if self.pacer is not None:
             self.pacer.note_external_activity()

@@ -35,6 +35,7 @@ class Twitscraper:
         archive: bool = False,
         stop_on_restriction: bool = False,
         max_pages_per_source: int = 5,
+        verbose: bool = False,
     ) -> None:
         if impersonate is not None:
             validate_impersonate_target(impersonate)
@@ -73,6 +74,7 @@ class Twitscraper:
             pacer=self.request_pacer,
             max_pages_per_source=max_pages_per_source,
             impersonate=impersonate,
+            verbose=verbose,
         )
 
     @property

@@ -10,3 +10,5 @@ dist/
 cookies.txt
 *.har
 *.part
+.agents/*
+!.agents/skills

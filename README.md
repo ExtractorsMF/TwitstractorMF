@@ -221,6 +221,7 @@ The CLI now shares a request pacer across browser *visits*, authenticated timeli
   `--videos-only` requires a verified video source, not the photo source. It
   never guesses a video endpoint or treats poster images as MP4 files.
 - **Timeline/DOM mismatch**: if X visibly links an owned photo but the observed photo timeline has no posts, the extractor stops with an explicit error. The link alone cannot establish whether a post is a reply or repost, so no unverified DOM fallback is downloaded.
+- **Sensitive-profile notice**: for a requested media profile, the browser can confirm X's recognized "view profile" content warning through its own UI. Login, access and rate-limit challenges are never treated as this notice. If X sends an empty timeline before populated responses, the extractor replays the first verified response containing posts.
 - **`--get-urls`**: dry run, prints selected verified URLs only — no downloads, no output directory, no profile folder created.
 - **`--stop-on-restriction`**: if X throws a restriction/challenge, it stops hard with exit code 1 and does not retry its way around it.
 - **Missing profile assets**: a warning is emitted on stderr and nothing is fabricated.

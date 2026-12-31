@@ -259,6 +259,7 @@ def execute_scrape(options: RunOptions) -> None:
         archive=options.archive,
         stop_on_restriction=options.stop_on_restriction,
         max_pages_per_source=max_pages_per_source,
+        verbose=options.verbose,
     ) as scraper:
         report = ScrapeReport()
         remaining = options.media_limit

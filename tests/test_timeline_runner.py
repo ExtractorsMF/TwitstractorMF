@@ -81,6 +81,9 @@ class FakeLocator:
     def click(self, **kwargs):
         self.clicks += 1
         self.page.clicks.append(self.name)
+        if self.name == self.page.sensitive_button and self.page.sensitive_notice:
+            self.page.sensitive_notice = None
+            self.page.emit(self.page.photo_response)
         if self.name == "Videos" and self.page.video_response is not None:
             self.page.emit(self.page.video_response)
 
@@ -104,6 +107,8 @@ class FakePage:
         redirect_url: str | None = None,
         extra_graphql_routes: int = 0,
         visible_own_photo: bool = False,
+        sensitive_notice: str | None = None,
+        sensitive_button: str = "Sí, ver perfil",
     ):
         self.url = "https://x.com/demo/media"
         self.callbacks: list = []
@@ -118,6 +123,8 @@ class FakePage:
         self.redirect_url = redirect_url
         self.extra_graphql_routes = extra_graphql_routes
         self.visible_own_photo = visible_own_photo
+        self.sensitive_notice = sensitive_notice
+        self.sensitive_button = sensitive_button
         self.photo_response = FakeResponse("photo")
         self.video_response = FakeResponse("video") if emit_video else None
         self.recorded_routes: list = []
@@ -144,7 +151,7 @@ class FakePage:
         if self.restrict:
             self.emit(FakeResponse(None, status=429, path="/i/flow/login", mime="text/html"))
             return SimpleNamespace(status=200)
-        if self.emit_photo:
+        if self.emit_photo and not self.sensitive_notice:
             self.emit(self.photo_response)
         for _ in range(self.extra_graphql_routes):
             route = FakeRoute(
@@ -161,11 +168,15 @@ class FakePage:
         self.timeouts.append(timeout)
 
     def get_by_role(self, role: str, *, name: str, exact: bool = True):
+        if role == "button" and name == self.sensitive_button and self.sensitive_notice:
+            return FakeLocator(self, name)
         if role in {"tab", "button"} and name == "Photos":
             return FakeLocator(self, "Photos")
         return EmptyLocator()
 
     def get_by_text(self, text: str, *, exact: bool = True):
+        if self.sensitive_notice and not exact and text in self.sensitive_notice:
+            return FakeLocator(self, "sensitive notice")
         if text == "Videos":
             return FakeLocator(self, "Videos")
         return EmptyLocator()
@@ -213,6 +224,38 @@ def test_photo_only_does_not_click_or_require_video_control():
     page = FakePage(emit_video=False)
     assert set(_timeline_requests_from_page(page, "demo", source="photo")) == {"photo"}
     assert page.clicks == ["Photos"]
+
+
+@pytest.mark.parametrize(
+    ("warning", "button"),
+    [
+        ("Advertencia: Este perfil puede incluir contenido potencialmente delicado",
+         "Sí, ver perfil"),
+        ("Caution: This profile may include potentially sensitive content",
+         "Yes, view profile"),
+    ],
+)
+def test_sensitive_profile_notice_is_confirmed_before_photo_discovery(warning, button):
+    page = FakePage(sensitive_notice=warning, sensitive_button=button)
+    assert set(_timeline_requests_from_page(page, "demo", source="photo")) == {"photo"}
+    assert page.clicks == [button, "Photos"]
+
+
+def test_unrecognized_notice_does_not_confirm_profile_or_invent_timeline():
+    page = FakePage(sensitive_notice="Sign in to continue")
+    with pytest.raises(DiscoveryIncomplete, match="no X timeline"):
+        _timeline_requests_from_page(page, "demo", source="photo")
+    assert "Sí, ver perfil" not in page.clicks
+
+
+def test_sensitive_notice_on_another_profile_is_not_confirmed():
+    page = FakePage(
+        sensitive_notice="Este perfil puede incluir contenido potencialmente delicado",
+        redirect_url="https://x.com/another/media",
+    )
+    with pytest.raises(ValueError, match="redirected"):
+        _timeline_requests_from_page(page, "demo", source="photo")
+    assert "Sí, ver perfil" not in page.clicks
 
 
 def test_video_only_uses_verified_video_without_photo_response():
