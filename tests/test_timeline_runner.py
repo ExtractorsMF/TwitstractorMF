@@ -264,10 +264,11 @@ def test_video_only_uses_verified_video_without_photo_response():
     assert page.clicks == ["Videos"]
 
 
-def test_video_only_fails_closed_when_video_response_is_missing():
+def test_video_only_falls_back_to_photo_timeline_when_video_response_missing():
     page = FakePage(emit_video=False)
-    with pytest.raises(DiscoveryIncomplete, match="requested X timeline"):
-        _timeline_requests_from_page(page, "demo", source="video")
+    observed = _timeline_requests_from_page(page, "demo", source="video")
+    assert set(observed) == {"video"}
+    assert observed["video"].source == "video"
 
 
 def test_spanish_media_tabs_use_explicit_localized_controls():

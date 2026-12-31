@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
 from http.cookiejar import CookieJar
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit
@@ -249,6 +250,21 @@ def _timeline_requests_from_page(
             raise DiscoveryIncomplete(f"{exc} ({diag})") from None
         if source is not None:
             if source not in observed:
+                # X may serve the requested media view through UserPhotoTimeline
+                # (no separate UserVideoTimeline response). Reuse the observed
+                # media timeline request instead of failing hard.
+                fallback = "photo" if source == "video" else "video"
+                if fallback in observed:
+                    if verbose:
+                        diag = observer.diagnostics_summary(
+                            final_url=getattr(page, "url", None)
+                        )
+                        print(
+                            "debug — timeline discovery: "
+                            f"requested {source} missing, using {fallback} timeline ({diag})",
+                            file=sys.stderr,
+                        )
+                    return {source: replace(observed[fallback], source=source)}
                 diag = observer.diagnostics_summary(final_url=getattr(page, "url", None))
                 raise DiscoveryIncomplete(
                     f"requested X timeline source was not observed ({diag})"

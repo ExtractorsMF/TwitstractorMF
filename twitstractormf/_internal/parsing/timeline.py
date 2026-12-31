@@ -238,6 +238,13 @@ def parse_timeline_page(
     timeline = _mapping(_mapping(result.get(f"profile_user_{source}_timeline")).get("timeline"))
     instructions = timeline.get("instructions")
     if not isinstance(instructions, list):
+        # X may serve both views through UserPhotoTimeline.
+        other = "photo" if source == "video" else "video"
+        timeline = _mapping(
+            _mapping(result.get(f"profile_user_{other}_timeline")).get("timeline")
+        )
+        instructions = timeline.get("instructions")
+    if not isinstance(instructions, list):
         raise ValueError("timeline response is missing its instructions")
     page = TimelinePage()
     for raw_instruction in instructions:

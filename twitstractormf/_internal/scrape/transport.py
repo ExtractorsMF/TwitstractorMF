@@ -177,7 +177,13 @@ class XTimelineTransport:
         }
         if not {"auth_token", "ct0"}.issubset(names):
             raise XRequestError("signed-in X cookies are unavailable")
-        if any(source != request.source for source, request in requests.items()):
+        for source, request in requests.items():
+            if source == request.source:
+                continue
+            # X may serve video/media views through the UserPhotoTimeline
+            # endpoint; allow a photo-observed spec to be reused as video.
+            if {source, request.source} <= {"photo", "video"}:
+                continue
             raise XRequestError("X timeline request metadata does not match its source")
         if len({request.username.lower() for request in requests.values()}) > 1:
             raise XRequestError("X timeline requests belong to different profiles")
