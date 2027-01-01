@@ -693,3 +693,28 @@ def test_download_many_separates_posts_without_network(tmp_path: Path):
         tmp_path / "photos" / "postD_01.jpg",
         tmp_path / "videos" / "postD_02.mp4",
     ]
+
+
+def test_download_many_reuses_single_client(tmp_path: Path, monkeypatch):
+    builds: list[object] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        mime = "video/mp4" if request.url.path.endswith(".mp4") else "image/jpeg"
+        return httpx.Response(200, headers={"content-type": mime}, content=b"data")
+
+    real_client = httpx.Client
+
+    def factory(**kwargs):
+        client = real_client(transport=httpx.MockTransport(handler))
+        builds.append(client)
+        return client
+
+    monkeypatch.setattr("twitstractormf.client.httpx.Client", factory)
+    with Twitscraper(cookies={"auth_token": "synthetic"}) as scraper:
+        outcomes = scraper.download_many([_image("postR"), _video("postR")], tmp_path)
+
+    assert [outcome.status for outcome in outcomes] == [
+        DownloadStatus.DOWNLOADED,
+        DownloadStatus.DOWNLOADED,
+    ]
+    assert len(builds) == 1

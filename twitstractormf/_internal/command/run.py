@@ -16,6 +16,11 @@ from twitstractormf.models import Media
 _PROFILE_MAX_BYTES = 20 * 1024 * 1024
 _MAX_CONSECUTIVE_MEDIA_FAILURES = 2
 _MEDIA_FAILURE_STOP = "consecutive media failures"
+_FAILURE_STATUSES = {
+    DownloadStatus.BLOCKED,
+    DownloadStatus.FAILED,
+    DownloadStatus.ARCHIVE_ERROR,
+}
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,7 @@ def _count_outcome(report: ScrapeReport, outcome: DownloadOutcome) -> None:
     elif outcome.status in {DownloadStatus.SKIPPED, DownloadStatus.ADOPTED}:
         report.skipped += 1
     else:
+        # BLOCKED, FAILED, ARCHIVE_ERROR
         report.failed += 1
 
 
@@ -142,9 +148,7 @@ def _run_posts(
             _count_outcome(report, outcome)
             _print_path(outcome)
             consecutive_failures = (
-                consecutive_failures + 1
-                if outcome.status in {DownloadStatus.BLOCKED, DownloadStatus.FAILED}
-                else 0
+                consecutive_failures + 1 if outcome.status in _FAILURE_STATUSES else 0
             )
             if consecutive_failures >= _MAX_CONSECUTIVE_MEDIA_FAILURES:
                 report.truncated = True
@@ -215,9 +219,7 @@ def _run_profile(
         _count_outcome(report, outcome)
         _print_path(outcome)
         consecutive_failures = (
-            consecutive_failures + 1
-            if outcome.status in {DownloadStatus.BLOCKED, DownloadStatus.FAILED}
-            else 0
+            consecutive_failures + 1 if outcome.status in _FAILURE_STATUSES else 0
         )
         if consecutive_failures >= _MAX_CONSECUTIVE_MEDIA_FAILURES:
             report.truncated = True

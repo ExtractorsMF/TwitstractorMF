@@ -16,6 +16,7 @@ import httpx
 from twitstractormf._backend import (
     chromium_executable_path,
     chromium_launch_args,
+    chromium_user_agent,
     to_playwright_cookies,
 )
 from twitstractormf._internal.download.urls import is_valid_media_url
@@ -385,10 +386,7 @@ def discover_profile(
             )
             try:
                 context = browser.new_context(
-                    user_agent=(
-                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    )
+                    user_agent=chromium_user_agent(browser.version)
                 )
                 context.add_cookies(cast(Any, cookies))
                 page = context.new_page()

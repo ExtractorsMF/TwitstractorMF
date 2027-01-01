@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from twitstractormf._backend import CurlClient, validate_impersonate_target
+from twitstractormf._backend import CurlClient, build_client, validate_impersonate_target
 from twitstractormf._internal.parsing.timeline import TimelineSource
 from twitstractormf.api import ScrapeReport, TwitsAPI
 from twitstractormf.auth import load_cookies_dict, load_netscape_cookies
@@ -102,24 +102,28 @@ class Twitscraper:
             )
         return self.api.get_posts(username, limit=limit, source=source)
 
-    def download(self, media: Media, dest: str | Path, **kwargs: Any) -> DownloadOutcome:
+    def _build_download_client(self) -> httpx.Client | CurlClient:
+        # CDN assets need no X session cookies; never hand them to the CDN
+        # regardless of backend cookie-domain behavior.
+        return build_client(
+            impersonate=self.impersonate,
+            timeout=self.timeout,
+            total_timeout=900.0,
+        )
+
+    def _download_defaults(self, kwargs: dict[str, Any]) -> None:
         kwargs.setdefault("archive", self.archive)
         kwargs.setdefault("stop_on_restriction", self.api.stop_on_restriction)
         kwargs.setdefault("limiter", self.download_limiter)
         kwargs.setdefault("pacer", self.request_pacer)
         kwargs.setdefault("rate_limit", self.rate_limit)
+
+    def download(self, media: Media, dest: str | Path, **kwargs: Any) -> DownloadOutcome:
+        """Download one media item, reusing a caller-supplied client when provided."""
+        self._download_defaults(kwargs)
         if "client" in kwargs:
             return download_media(media, dest, **kwargs)
-        # CDN assets need no X session cookies; never hand them to the CDN
-        # regardless of backend cookie-domain behavior.
-        if self.impersonate is not None:
-            client: httpx.Client | CurlClient = CurlClient(
-                impersonate=self.impersonate,
-                connect_timeout=self.timeout,
-                total_timeout=900.0,
-            )
-        else:
-            client = httpx.Client(timeout=self.timeout, trust_env=False)
+        client = self._build_download_client()
         try:
             return download_media(media, dest, client=client, **kwargs)
         finally:
@@ -128,7 +132,16 @@ class Twitscraper:
     def download_many(
         self, medias: list[Media], dest: str | Path, **kwargs: Any
     ) -> list[DownloadOutcome]:
-        return [self.download(media, dest, **kwargs) for media in medias]
+        """Download media items sequentially, sharing one HTTP client per batch."""
+        if not medias:
+            return []
+        if "client" in kwargs:
+            return [self.download(media, dest, **kwargs) for media in medias]
+        client = self._build_download_client()
+        try:
+            return [self.download(media, dest, client=client, **kwargs) for media in medias]
+        finally:
+            client.close()
 
     def download_profile_pic(
         self, username: str, dest: str | Path, **kwargs: Any

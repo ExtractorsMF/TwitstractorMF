@@ -7,9 +7,9 @@ from pathlib import Path
 
 import httpx
 
-from twitstractormf.archive import DownloadLedger, ledger_path_for
+from twitstractormf.archive import ArchiveError, DownloadLedger, ledger_path_for
 from twitstractormf.client import Twitscraper
-from twitstractormf.downloader import DownloadStatus, download_media
+from twitstractormf.downloader import DownloadOutcome, DownloadStatus, download_media
 from twitstractormf.models import Media
 
 
@@ -118,4 +118,101 @@ def test_scraper_uses_archive_and_safe_mode_defaults(tmp_path: Path):
             result = scraper.download(_media(), tmp_path, client=client)
         assert result.status is DownloadStatus.DOWNLOADED
         assert ledger_path_for(tmp_path).exists()
-        assert len(calls) == 1
+
+def test_archive_error_when_downloaded_file_cannot_be_recorded(tmp_path: Path, monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=b"image")
+
+    def fail_record(self, post_id: str, index: int, path: str | Path) -> None:
+        raise ArchiveError("cannot write archive ledger")
+
+    monkeypatch.setattr(DownloadLedger, "record", fail_record)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        outcome = download_media(_media(), tmp_path, archive=True, client=client)
+
+    assert outcome.status is DownloadStatus.ARCHIVE_ERROR
+    assert outcome.path is not None
+    assert outcome.path.is_file()
+
+
+def test_archive_error_when_adopted_file_cannot_be_recorded(tmp_path: Path, monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, headers={"content-type": "image/jpeg"}, content=b"image")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        first = download_media(_media(), tmp_path, client=client)
+        assert first.status is DownloadStatus.DOWNLOADED
+        assert first.path is not None
+
+        def fail_record(self, post_id: str, index: int, path: str | Path) -> None:
+            raise ArchiveError("cannot write archive ledger")
+
+        monkeypatch.setattr(DownloadLedger, "record", fail_record)
+        outcome = download_media(
+            _media(), tmp_path, archive=True, adopt_existing=True, client=client
+        )
+
+    assert outcome.status is DownloadStatus.ARCHIVE_ERROR
+    assert outcome.path == first.path
+    assert outcome.path.is_file()
+    assert len(calls) == 1
+
+def test_run_profile_counts_archive_error_as_consecutive_failure(tmp_path: Path, monkeypatch):
+    from twitstractormf._internal.command.run import RunOptions, _run_profile
+    from twitstractormf._internal.scrape.report import ScrapeReport
+
+    options = RunOptions(
+        username="user",
+        selected=frozenset({"avatar", "banner"}),
+        profile_pic_only=False,
+        cookies=None,
+        cookies_from_browser=None,
+        dest=tmp_path,
+        limit=None,
+        media_limit=None,
+        max_pages=None,
+        photos_only=False,
+        videos_only=False,
+        filename_template=None,
+        directory_template=None,
+        overwrite=False,
+        archive=True,
+        adopt_existing=True,
+        get_urls=False,
+        cooldown_ms=0,
+        batch_cooldown_ms=0,
+        rps=1.0,
+        rate_limit=False,
+        impersonate=None,
+        stop_on_restriction=False,
+        verbose=False,
+    )
+    avatar = Media(
+        id="user_1_profile", post_id="user_1_profile", index=1, type="image",
+        url="https://pbs.twimg.com/profile_images/1/photo.jpg", ext="jpg",
+    )
+    banner = Media(
+        id="user_1_banner", post_id="user_1_banner", index=1, type="image",
+        url="https://pbs.twimg.com/profile_banners/1/2/1500x500", ext="jpg",
+    )
+    scraper = Twitscraper(cookies={"auth_token": "synthetic"})
+    monkeypatch.setattr(
+        scraper,
+        "get_profile",
+        lambda *a, **k: type("P", (), {
+            "profile_pic_media": avatar,
+            "banner_media": banner,
+        })(),
+    )
+    monkeypatch.setattr(
+        scraper,
+        "download",
+        lambda *a, **k: DownloadOutcome(tmp_path / "x.jpg", DownloadStatus.ARCHIVE_ERROR),
+    )
+    report = ScrapeReport()
+    _run_profile(scraper, options, report, remaining=None)
+    assert report.failed == 2
+    assert report.stop_reason == "consecutive media failures"

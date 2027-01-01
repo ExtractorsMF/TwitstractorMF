@@ -47,9 +47,9 @@ class Media(BaseModel):
         file_id: str | None = None,
     ) -> str:
         """Render either a family-compatible template or stable post-based filename."""
-        if template:
-            from twitstractormf.template import render_filename
+        from twitstractormf.template import render_filename
 
+        if template:
             return render_filename(
                 template,
                 post_id=self.post_id,
@@ -71,8 +71,6 @@ class Media(BaseModel):
         )
         if is_profile:
             return f"{sanitize_filename(self.id)}.{self.ext}"
-        from twitstractormf.template import render_filename
-
         default_template = (
             "{date:%Y-%m-%d}_{post_id}_{num:02d}.{extension}"
             if date_iso

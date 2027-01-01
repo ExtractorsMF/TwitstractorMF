@@ -32,4 +32,5 @@ def render_dest(
 def validate_directory_template(base: Path, template: str | None, username: str) -> None:
     # Validate before cookies/browser/network so a broken template cannot waste
     # an authenticated page visit.
-    render_dest(base, template, username=username, subcategory="posts")
+    for subcategory in ("posts", "photos", "videos", "profile"):
+        render_dest(base, template, username=username, subcategory=subcategory)

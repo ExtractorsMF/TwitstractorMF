@@ -317,7 +317,7 @@ def test_twits_api_get_profile_uses_browser_discovery_and_updates_report(monkeyp
     )
     requested: list[tuple[bool, bool]] = []
 
-    def fake_discover(username, jar, *, avatar: bool, banner: bool):
+    def fake_discover(username, jar, *, avatar: bool, banner: bool, **kwargs):
         requested.append((avatar, banner))
         return (
             avatar_fixture if avatar else None,

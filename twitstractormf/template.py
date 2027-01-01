@@ -76,10 +76,10 @@ def render_directory(
     values = {
         "username": sanitize_filename(username),
         "user": sanitize_filename(username),
-        "category": category,
-        "subcategory": subcategory,
-        "scrapmf_root": scrapmf_root,
-        "scarpmf_root": scrapmf_root,
+        "category": sanitize_filename(category),
+        "subcategory": sanitize_filename(subcategory),
+        "scrapmf_root": sanitize_filename(scrapmf_root),
+        "scarpmf_root": sanitize_filename(scrapmf_root),
     }
 
     def substitute(match: re.Match[str]) -> str:
@@ -89,6 +89,10 @@ def render_directory(
         return values[key]
 
     rendered = _TOKEN.sub(substitute, template)
-    if rendered.startswith("/") or any(part in {".", "..", ""} for part in rendered.split("/")):
+    if (
+        rendered.startswith("/")
+        or "\\" in rendered
+        or any(part in {".", "..", ""} for part in rendered.split("/"))
+    ):
         raise ValueError("directory template must be relative and contained")
     return rendered

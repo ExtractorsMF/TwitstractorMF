@@ -35,6 +35,7 @@ class DownloadStatus(Enum):
     ADOPTED = "adopted"
     BLOCKED = "blocked"
     FAILED = "failed"
+    ARCHIVE_ERROR = "archive_error"
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,8 @@ def download_media(
             try:
                 ledger.record(media.post_id, media.index, out)
             except ArchiveError:
-                return DownloadOutcome(out, DownloadStatus.FAILED)
+                # File exists but the opt-in ledger did not persist.
+                return DownloadOutcome(out, DownloadStatus.ARCHIVE_ERROR)
         return DownloadOutcome(
             out, DownloadStatus.ADOPTED if adopt_existing else DownloadStatus.SKIPPED
         )
@@ -147,7 +149,7 @@ def download_media(
             ledger.record(media.post_id, media.index, out)
         except ArchiveError:
             # Media was downloaded but the opt-in ledger did not persist.
-            return DownloadOutcome(out, DownloadStatus.FAILED)
+            return DownloadOutcome(out, DownloadStatus.ARCHIVE_ERROR)
     return DownloadOutcome(
         out, DownloadStatus.DOWNLOADED if written else DownloadStatus.SKIPPED
     )

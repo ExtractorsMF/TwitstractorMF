@@ -131,11 +131,9 @@ def fetch_profile(
         raise ValueError("an authorized X session is required for profile discovery")
     if not include_avatar and not include_banner:
         raise ValueError("at least one profile image must be requested")
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {"stop_on_restriction": stop_on_restriction}
     if pacer is not None:
         kwargs["pacer"] = pacer
-    if stop_on_restriction:
-        kwargs["stop_on_restriction"] = True
     avatar, banner = discover_profile(
         username, cookies, avatar=include_avatar, banner=include_banner, **kwargs
     )
