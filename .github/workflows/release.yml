@@ -47,6 +47,7 @@ jobs:
       # NOTE: no --strict, because when the version was already released
       # PSR would exit with code 2.
       # NOTE: PSR v9 reads the token from GH_TOKEN (not GITHUB_TOKEN)
+      # build_command in pyproject.toml updates uv.lock and builds dist/ before commit/tag.
       - name: Semantic Release (bump + tag + release, no changelog)
         id: release
         run: |
@@ -54,8 +55,7 @@ jobs:
             version \
             --no-changelog \
             --commit --tag --push \
-            --vcs-release \
-            --skip-build
+            --vcs-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -69,10 +69,6 @@ jobs:
           else
             echo "released=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Build distributions
-        if: steps.out.outputs.released == 'true'
-        run: uv build
 
       - name: Publish to PyPI
         if: steps.out.outputs.released == 'true'

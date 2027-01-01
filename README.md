@@ -33,19 +33,19 @@ Part of the **ExtractorsMF / ScrapMF** family. Same family rules, same ruthless 
 
 ## Install
 
-From source (recommended for now):
+```bash
+pip install twitstractormf               # library + CLI
+pip install 'twitstractormf[antibot]'    # optional TLS impersonation (curl_cffi)
+```
+
+From source:
 
 ```bash
 git clone https://github.com/ExtractorsMF/TwitstractorMF.git
 cd TwitstractorMF
 uv sync
 uv run playwright install chromium      # one-time browser for X discovery
-```
-
-For optional TLS impersonation (`curl_cffi`):
-
-```bash
-uv sync --extra antibot
+uv sync --extra antibot                  # optional TLS impersonation
 ```
 
 ## Quickstart
