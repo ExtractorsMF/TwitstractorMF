@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write # version commit + tag + GitHub Release
+  id-token: write # OIDC for PyPI Trusted Publishing
 
 jobs:
   release:
@@ -72,6 +73,10 @@ jobs:
       - name: Build distributions
         if: steps.out.outputs.released == 'true'
         run: uv build
+
+      - name: Publish to PyPI
+        if: steps.out.outputs.released == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
 
       - name: Upload distributions
         if: steps.out.outputs.released == 'true'
